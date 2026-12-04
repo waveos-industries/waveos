@@ -1,13 +1,30 @@
 use super::*;
 use axum::extract::{Path, Query};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use wave_core::{
+    Error,
     config::Config,
-    extensions::lifecycle::{
-        self, BatchUpdateItem, ExtensionView, InstallRequest, InstallResult, PreviewRequest,
-        PreviewResponse, UpdateRequest, UpdateResult,
+    extensions::{
+        lifecycle::{
+            self, BatchUpdateItem, ExtensionView, InstallRequest, InstallResult, PreviewRequest,
+            PreviewResponse, UpdateRequest, UpdateResult,
+        },
+        manifest::{InputKind, Transport},
+        mcp_probe::{self, ExtensionProbeResult},
+        oauth::{self, OAuthStatus},
+        secrets::{secret_ref_for, strip_secret_ref},
     },
 };
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InstallPayload {
+    #[serde(flatten)]
+    request: InstallRequest,
+    #[serde(default)]
+    secrets: BTreeMap<String, String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,13 +87,64 @@ pub(super) async fn preview(
 
 pub(super) async fn install(
     State(app): State<Shared>,
-    Json(mut input): Json<InstallRequest>,
+    Json(mut payload): Json<InstallPayload>,
 ) -> ApiResult<Json<InstallResult>> {
-    if input.profile_id.is_empty() {
-        input.profile_id = app.store.active_profile_id().await?;
+    if payload.request.profile_id.is_empty() {
+        payload.request.profile_id = app.store.active_profile_id().await?;
+    }
+    let mut stored_keys: Vec<String> = Vec::new();
+    if !payload.secrets.is_empty() {
+        let preview = lifecycle::preview_install(
+            &app.root,
+            &PreviewRequest {
+                source: payload.request.source.clone(),
+                tier: payload.request.tier,
+                expected_digest: payload.request.expected_digest.clone(),
+            },
+        )
+        .await?;
+        for (input_id, raw_value) in &payload.secrets {
+            let trimmed = raw_value.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let spec = preview
+                .manifest
+                .input(input_id)
+                .ok_or_else(|| Error::Invalid(format!("Unknown input: {input_id}")))?;
+            if spec.kind != InputKind::Secret {
+                return Err(
+                    Error::Invalid(format!("Input {input_id} is not a secret input")).into(),
+                );
+            }
+            let secret_ref = secret_ref_for(
+                &payload.request.profile_id,
+                &preview.manifest.name,
+                input_id,
+            )?;
+            if let Some(key) = strip_secret_ref(&secret_ref) {
+                if let Err(error) = app.secrets.set(key, trimmed) {
+                    for rollback_key in &stored_keys {
+                        let _ = app.secrets.delete(rollback_key);
+                    }
+                    return Err(error.into());
+                }
+                stored_keys.push(key.to_owned());
+            }
+            payload.request.inputs.insert(input_id.clone(), secret_ref);
+        }
     }
     let config = Config::load(&app.root)?;
-    let result = lifecycle::install(&app.root, &app.store, &config.trust, &input).await?;
+    let result =
+        match lifecycle::install(&app.root, &app.store, &config.trust, &payload.request).await {
+            Ok(result) => result,
+            Err(error) => {
+                for key in &stored_keys {
+                    let _ = app.secrets.delete(key);
+                }
+                return Err(error.into());
+            }
+        };
     Ok(Json(result))
 }
 
@@ -137,10 +205,228 @@ pub(super) async fn delete_input(
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<Value>> {
     let profile = resolve_profile(&app, query.profile_id).await?;
+    let existing = app.store.extension_inputs(&name, &profile).await?;
     app.store
         .set_extension_input(&name, &profile, &input_id, None)
         .await?;
+    if let Some(entry) = existing.iter().find(|item| item.input_id == input_id)
+        && let Some(key) = strip_secret_ref(&entry.value)
+    {
+        let _ = app.secrets.delete(key);
+    }
     Ok(Json(json!({"ok": true})))
+}
+
+pub(super) async fn set_secret(
+    State(app): State<Shared>,
+    Path((name, input_id)): Path<(String, String)>,
+    Json(input): Json<SetInput>,
+) -> ApiResult<Json<Value>> {
+    let profile = resolve_profile(&app, input.profile_id).await?;
+    let record = app.store.extension(&name).await?;
+    let spec = record
+        .manifest
+        .input(&input_id)
+        .ok_or_else(|| Error::Invalid(format!("Unknown input: {input_id}")))?;
+    if spec.kind != InputKind::Secret {
+        return Err(Error::Invalid(format!("Input {input_id} is not a secret input")).into());
+    }
+    let trimmed = input.value.trim();
+    let secret_ref = secret_ref_for(&profile, &name, &input_id)?;
+    let key = strip_secret_ref(&secret_ref)
+        .ok_or_else(|| Error::Invalid("Invalid secret reference".into()))?;
+    app.secrets.set(key, trimmed)?;
+    if let Err(error) = app
+        .store
+        .set_extension_input(&name, &profile, &input_id, Some(&secret_ref))
+        .await
+    {
+        let _ = app.secrets.delete(key);
+        return Err(error.into());
+    }
+    Ok(Json(json!({"ok": true, "secret_ref": secret_ref})))
+}
+
+pub(super) async fn delete_secret(
+    State(app): State<Shared>,
+    Path((name, input_id)): Path<(String, String)>,
+    Query(query): Query<ScopeQuery>,
+) -> ApiResult<Json<Value>> {
+    delete_input(State(app), Path((name, input_id)), Query(query)).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct OAuthCallbackQuery {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+pub(super) async fn test_connection(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    Query(query): Query<ScopeQuery>,
+) -> ApiResult<Json<ExtensionProbeResult>> {
+    let profile = resolve_profile(&app, query.profile_id).await?;
+    let result = mcp_probe::probe_extension(
+        &app.store,
+        &name,
+        &profile,
+        &app.secrets,
+        Duration::from_secs(30),
+    )
+    .await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn oauth_status(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    Query(query): Query<ScopeQuery>,
+) -> ApiResult<Json<Vec<OAuthStatus>>> {
+    let profile = resolve_profile(&app, query.profile_id).await?;
+    let record = app.store.extension(&name).await?;
+    let mut statuses = Vec::new();
+    for server in &record.manifest.mcp_servers {
+        if server
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.method == "oauth")
+        {
+            statuses.push(oauth::status(&profile, &name, &server.name, &app.secrets)?);
+        }
+    }
+    Ok(Json(statuses))
+}
+
+pub(super) async fn oauth_start(
+    State(app): State<Shared>,
+    Path((name, server_name)): Path<(String, String)>,
+    Query(query): Query<ScopeQuery>,
+) -> ApiResult<Json<Value>> {
+    let profile = resolve_profile(&app, query.profile_id).await?;
+    let record = app.store.extension(&name).await?;
+    let server = record
+        .manifest
+        .mcp_servers
+        .iter()
+        .find(|s| s.name == server_name)
+        .ok_or_else(|| Error::Invalid(format!("Unknown MCP server: {server_name}")))?;
+    let auth = server
+        .auth
+        .as_ref()
+        .filter(|auth| auth.method == "oauth")
+        .ok_or_else(|| Error::Invalid(format!("MCP server {server_name} does not use OAuth")))?;
+    let Transport::Http { url, .. } = &server.transport else {
+        return Err(Error::Invalid("OAuth is only supported on HTTP MCP servers".into()).into());
+    };
+    let redirect_uri = format!("http://127.0.0.1:{}/api/oauth/callback", app.port);
+    let (pending, authorization_url) =
+        oauth::begin_login(&profile, &name, &server_name, url, auth, &redirect_uri).await?;
+    let now = oauth::now_secs();
+    let mut logins = app.oauth_logins.lock().await;
+    logins.retain(|_, item| now - item.created_at <= oauth::LOGIN_TTL_SECS);
+    logins.insert(pending.state.clone(), pending);
+    Ok(Json(json!({
+        "authorization_url": authorization_url,
+        "server": server_name,
+    })))
+}
+
+pub(super) async fn oauth_disconnect(
+    State(app): State<Shared>,
+    Path((name, server_name)): Path<(String, String)>,
+    Query(query): Query<ScopeQuery>,
+) -> ApiResult<Json<Value>> {
+    let profile = resolve_profile(&app, query.profile_id).await?;
+    let _ = app.store.extension(&name).await?;
+    oauth::disconnect(&profile, &name, &server_name, &app.secrets)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub(super) async fn oauth_callback(
+    State(app): State<Shared>,
+    Query(query): Query<OAuthCallbackQuery>,
+) -> Response {
+    if let Some(error) = query.error {
+        let desc = query.error_description.unwrap_or_default();
+        let detail = if desc.is_empty() {
+            error
+        } else {
+            format!("{error}: {desc}")
+        };
+        return oauth_html_page(StatusCode::BAD_REQUEST, "Autorização cancelada", &detail);
+    }
+    let Some(state) = query.state.as_deref().filter(|s| !s.is_empty()) else {
+        return oauth_html_page(
+            StatusCode::BAD_REQUEST,
+            "Falha na autorização",
+            "Parâmetro state ausente.",
+        );
+    };
+    let Some(code) = query.code.as_deref().filter(|c| !c.is_empty()) else {
+        return oauth_html_page(
+            StatusCode::BAD_REQUEST,
+            "Falha na autorização",
+            "Código de autorização ausente.",
+        );
+    };
+    let pending = {
+        let mut logins = app.oauth_logins.lock().await;
+        logins.remove(state)
+    };
+    let Some(pending) = pending else {
+        return oauth_html_page(
+            StatusCode::BAD_REQUEST,
+            "Sessão expirada",
+            "Sessão OAuth inválida ou expirada. Inicie a conexão novamente no WaveOS.",
+        );
+    };
+    match oauth::complete_login(&pending, code, &app.secrets).await {
+        Ok(_) => oauth_html_page(
+            StatusCode::OK,
+            "Conectado ao WaveOS",
+            &format!(
+                "Conexão OAuth de {}/{} concluída. Você pode fechar esta aba e voltar ao WaveOS.",
+                pending.extension, pending.server
+            ),
+        ),
+        Err(error) => {
+            let message = match app.redactor().await {
+                Ok(redactor) => redactor.redact(&error.to_string()),
+                Err(_) => "Não foi possível carregar a política de proteção de credenciais".into(),
+            };
+            oauth_html_page(
+                StatusCode::BAD_REQUEST,
+                "Falha ao concluir conexão",
+                &message,
+            )
+        }
+    }
+}
+
+fn oauth_html_page(status: StatusCode, title: &str, message: &str) -> Response {
+    let body = format!(
+        "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>{}</title><style>body{{font-family:system-ui,-apple-system,sans-serif;background:#0f1115;color:#eef1f6;display:grid;place-items:center;min-height:100vh;margin:0}}main{{max-width:460px;padding:28px;border:1px solid #262b36;border-radius:12px;background:#171a21}}h1{{font-size:18px;margin:0 0 10px}}p{{font-size:14px;line-height:1.5;color:#b8c0cc;margin:0}}</style></head><body><main><h1>{}</h1><p>{}</p></main></body></html>",
+        escape_html(title),
+        escape_html(title),
+        escape_html(message),
+    );
+    (status, Html(body)).into_response()
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 pub(super) async fn remove(
@@ -149,7 +435,25 @@ pub(super) async fn remove(
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<Value>> {
     let profile = resolve_profile(&app, query.profile_id).await?;
+    let existing = app.store.extension_inputs(&name, &profile).await?;
+    let record = app.store.find_extension(&name).await?;
     let removed_package = lifecycle::remove(&app.root, &app.store, &name, &profile).await?;
+    for entry in existing {
+        if let Some(key) = strip_secret_ref(&entry.value) {
+            let _ = app.secrets.delete(key);
+        }
+    }
+    if let Some(record) = record {
+        for server in &record.manifest.mcp_servers {
+            if server
+                .auth
+                .as_ref()
+                .is_some_and(|auth| auth.method == "oauth")
+            {
+                let _ = oauth::disconnect(&profile, &name, &server.name, &app.secrets);
+            }
+        }
+    }
     Ok(Json(
         json!({"ok": true, "removed_package": removed_package}),
     ))

@@ -24,6 +24,197 @@ async fn app() -> (tempfile::TempDir, axum::Router) {
 }
 
 #[tokio::test]
+async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_reads() {
+    const FIXTURE: &str = "fictional-waveos-web-auth";
+    if std::env::var("WAVE_WEB_REDACTION_FIXTURE").is_err() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "custom_model_credentials_are_blocked_before_writes_and_redacted_on_reads",
+                "--nocapture",
+            ])
+            .env("WAVE_WEB_REDACTION_FIXTURE", "1")
+            .env("WAVE_FIXTURE_FAST_AUTH", FIXTURE)
+            .env("WAVE_FIXTURE_TOKEN", "fictional-waveos")
+            .env("WAVE_FIXTURE_AGENT_AUTH", "fictional-custom-agent-auth")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let (root, app) = app().await;
+    let mut config = wave_core::config::Config::load(root.path()).unwrap();
+    config.models.fast.api_key_env = "WAVE_FIXTURE_FAST_AUTH".into();
+    std::fs::write(
+        root.path().join("waveos.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    store
+        .put_document(
+            "agents",
+            "custom",
+            &serde_json::json!({"model":{"api_key_env":"WAVE_FIXTURE_AGENT_AUTH"}}),
+        )
+        .await
+        .unwrap();
+    for (path, content) in [
+        ("fixture.txt", FIXTURE),
+        ("agent.txt", "fictional-custom-agent-auth"),
+    ] {
+        std::fs::write(root.path().join(path), content).unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/file?path={path}"))
+                    .header("host", "127.0.0.1:4321")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 2_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(data["content"], "[REDACTED]");
+        assert_eq!(data["redacted"], true);
+    }
+    for (uri, method, body) in [
+        (
+            "/api/file",
+            "PUT",
+            serde_json::json!({"path":"safe.txt","content":FIXTURE}),
+        ),
+        (
+            "/api/terminal",
+            "POST",
+            serde_json::json!({"command":format!("printf {FIXTURE}")}),
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("host", "127.0.0.1:4321")
+                    .header("x-waveos-client", "web")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(!root.path().join("safe.txt").exists());
+    assert!(store.documents("terminal").await.unwrap().is_empty());
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/terminal")
+                .header("host", "127.0.0.1:4321")
+                .header("x-waveos-client", "web")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"command":"printf '%s' \"$WAVE_FIXTURE_FAST_AUTH\""})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let data: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2_000_000).await.unwrap()).unwrap();
+    assert_eq!(data["output"], "[REDACTED]");
+    assert_eq!(
+        store.documents("terminal").await.unwrap()[0]["output"],
+        "[REDACTED]"
+    );
+    let mut task = wave_core::domain::Task::new("REDACTION".into(), "fixture".into(), 100, 100);
+    task.prompt = FIXTURE.into();
+    store.insert(&task).await.unwrap();
+    store
+        .record(&task.id, "agent_chunk", &FIXTURE)
+        .await
+        .unwrap();
+    for uri in [
+        "/api/snapshot".to_owned(),
+        "/api/tasks/REDACTION".to_owned(),
+        format!("/api/tasks/{FIXTURE}"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&uri)
+                    .header("host", "127.0.0.1:4321")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let text = data.to_string();
+        assert!(!text.contains(FIXTURE), "Credential in {uri}");
+        assert!(text.contains("[REDACTED]"), "Missing redaction in {uri}");
+        if uri == format!("/api/tasks/{FIXTURE}") {
+            assert_eq!(data["error"], "Unknown task: [REDACTED]");
+        }
+    }
+    std::fs::write(root.path().join("tracked.txt"), "initial").unwrap();
+    for args in [
+        vec!["add", "tracked.txt"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    std::fs::write(root.path().join("tracked.txt"), FIXTURE).unwrap();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/diff")
+                .header("host", "127.0.0.1:4321")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let data: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2_000_000).await.unwrap()).unwrap();
+    assert!(!data["diff"].as_str().unwrap().contains(FIXTURE));
+    assert!(data["diff"].as_str().unwrap().contains("[REDACTED]"));
+}
+
+#[tokio::test]
 async fn serves_application_and_real_empty_snapshot() {
     let (_root, app) = app().await;
     let response = app
@@ -477,4 +668,78 @@ async fn extension_and_marketplace_http_apis_work_end_to_end() {
     let (status, removed) = call(&app, "DELETE", "/api/extensions/http-ext", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(removed["removed_package"], true);
+}
+
+#[tokio::test]
+async fn oauth_status_and_invalid_callback_routes_work() {
+    let (_dir, app) = app().await;
+
+    let pkg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        pkg.path().join("extension.toml"),
+        r#"name = "oauth-ext"
+version = "1.0.0"
+description = "OAuth extension"
+
+[[mcp_servers]]
+name = "remote"
+transport = "http"
+url = "https://mcp.example.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"
+"#,
+    )
+    .unwrap();
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/extensions",
+        Some(
+            &serde_json::json!({
+                "source": pkg.path().to_string_lossy(),
+                "tier": "official",
+                "origin_source": "local",
+                "origin_entry": "oauth-ext",
+                "enabled": true
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, oauth) = call(&app, "GET", "/api/extensions/oauth-ext/oauth/status", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(oauth.as_array().unwrap().len(), 1);
+    assert_eq!(oauth[0]["server"], "remote");
+    assert_eq!(oauth[0]["status"], "disconnected");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/oauth/callback?state=invalid&code=abc")
+                .header("host", "127.0.0.1:4321")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("Sessão expirada"));
+
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        "/api/extensions/oauth-ext/oauth/remote",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

@@ -26,11 +26,14 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
-use wave_core::{config::Config, engine::Engine, provider, store::Store};
+use wave_core::redaction::Redactor;
+use wave_core::{config::Config, engine::Engine, store::Store};
 
 pub(super) struct App {
     root: PathBuf,
     store: Store,
+    secrets: wave_core::extensions::secrets::SecretStore,
+    oauth_logins: Mutex<HashMap<String, wave_core::extensions::oauth::PendingLogin>>,
     port: u16,
     runs: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     capacity: Arc<Semaphore>,
@@ -39,15 +42,18 @@ pub(super) struct App {
     terminal_cancel: Notify,
 }
 
+impl App {
+    async fn redactor(&self) -> Result<Redactor> {
+        Ok(Redactor::for_config(&Config::load(&self.root)?, &self.store).await?)
+    }
+}
+
 type Shared = Arc<App>;
 pub(super) struct ApiError(String);
 pub(super) type ApiResult<T> = std::result::Result<T, ApiError>;
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(error: E) -> Self {
-        Self(provider::redact(
-            &format!("{:#}", error.into()),
-            "WAVE_API_KEY",
-        ))
+        Self(format!("{:#}", error.into()))
     }
 }
 impl IntoResponse for ApiError {
@@ -59,8 +65,11 @@ impl IntoResponse for ApiError {
 async fn make_app(root: PathBuf, port: u16) -> Result<Shared> {
     let root = root.canonicalize()?;
     Config::load(&root)?;
+    let secrets = wave_core::extensions::secrets::SecretStore::system(&root);
     let app = Arc::new(App {
         store: Store::open(&root).await?,
+        secrets,
+        oauth_logins: Mutex::new(HashMap::new()),
         root,
         port,
         runs: Mutex::new(HashMap::new()),
@@ -142,6 +151,27 @@ fn routes(app: Shared) -> Router {
             "/api/extensions/{name}/inputs/{input_id}",
             put(extensions::set_input).delete(extensions::delete_input),
         )
+        .route(
+            "/api/extensions/{name}/secrets/{input_id}",
+            put(extensions::set_secret).delete(extensions::delete_secret),
+        )
+        .route(
+            "/api/extensions/{name}/test",
+            post(extensions::test_connection),
+        )
+        .route(
+            "/api/extensions/{name}/oauth/status",
+            get(extensions::oauth_status),
+        )
+        .route(
+            "/api/extensions/{name}/oauth/{server}/start",
+            post(extensions::oauth_start),
+        )
+        .route(
+            "/api/extensions/{name}/oauth/{server}",
+            axum::routing::delete(extensions::oauth_disconnect),
+        )
+        .route("/api/oauth/callback", get(extensions::oauth_callback))
         .route("/api/marketplace", get(marketplace::browse))
         .route("/api/marketplace/sections", get(marketplace::sections))
         .route(
@@ -211,7 +241,32 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         )
             .into_response();
     }
+    let redactor = if request.uri().path().starts_with("/api/") {
+        match app.redactor().await {
+            Ok(redactor) => Some(redactor),
+            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Não foi possível carregar a política de proteção de credenciais"}))).into_response(),
+        }
+    } else {
+        None
+    };
     let mut response = next.run(request).await;
+    if (response.status().is_client_error() || response.status().is_server_error())
+        && let Some(redactor) = redactor
+    {
+        let (mut parts, body) = response.into_parts();
+        let body = match axum::body::to_bytes(body, 2_000_000).await {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(mut value) => {
+                    redactor.redact_json(&mut value);
+                    value.to_string()
+                }
+                Err(_) => redactor.redact(&String::from_utf8_lossy(&bytes)),
+            },
+            Err(_) => json!({"error":"Não foi possível ler a resposta de erro"}).to_string(),
+        };
+        parts.headers.remove(header::CONTENT_LENGTH);
+        response = Response::from_parts(parts, axum::body::Body::from(body));
+    }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -237,9 +292,10 @@ async fn snapshot_value(app: &Shared) -> Result<Value> {
     let extensions =
         wave_core::extensions::lifecycle::list_views(&app.store, &active_profile.id).await?;
     let marketplace_sources = app.store.marketplace_sources().await?;
-    Ok(
-        json!({"version":env!("CARGO_PKG_VERSION"),"project":{"name":app.root.file_name().and_then(|s|s.to_str()).unwrap_or("Projeto"),"path":app.root},"tasks":app.store.list().await?,"config":config,"agents":agents,"terminal":{"active":app.terminal_active.load(std::sync::atomic::Ordering::Acquire),"history":history},"schedules":schedules,"profiles":profiles,"active_profile":active_profile.id,"extensions":extensions,"marketplace_sources":marketplace_sources}),
-    )
+    let redactor = Redactor::for_config(&config, &app.store).await?;
+    let mut value = json!({"version":env!("CARGO_PKG_VERSION"),"project":{"name":app.root.file_name().and_then(|s|s.to_str()).unwrap_or("Projeto"),"path":app.root},"tasks":app.store.list().await?,"config":config,"agents":agents,"terminal":{"active":app.terminal_active.load(std::sync::atomic::Ordering::Acquire),"history":history},"schedules":schedules,"profiles":profiles,"active_profile":active_profile.id,"extensions":extensions,"marketplace_sources":marketplace_sources});
+    redactor.redact_json(&mut value);
+    Ok(value)
 }
 
 async fn events(
@@ -257,9 +313,16 @@ async fn events(
         }
         let event = match snapshot_value(&app).await {
             Ok(value) => Event::default().event("snapshot").data(value.to_string()),
-            Err(error) => Event::default()
-                .event("problem")
-                .data(provider::redact(&error.to_string(), "WAVE_API_KEY")),
+            Err(error) => {
+                let message = match app.redactor().await {
+                    Ok(redactor) => redactor.redact(&error.to_string()),
+                    Err(_) => {
+                        "Não foi possível carregar o estado e a política de proteção de credenciais"
+                            .into()
+                    }
+                };
+                Event::default().event("problem").data(message)
+            }
         };
         Some((Ok(event), (app, false)))
     });
