@@ -70,7 +70,14 @@ fn record_from_row(row: &SqliteRow) -> Result<ExtensionRecord> {
     })
 }
 
-const COLUMNS: &str = "name, version, description, format, tier, origin_source, origin_entry, artifact_digest, tree_digest, root_path, manifest_json, installed_at, updated_at";
+macro_rules! select_extensions {
+    ($tail:literal) => {
+        concat!(
+            "SELECT name, version, description, format, tier, origin_source, origin_entry, artifact_digest, tree_digest, root_path, manifest_json, installed_at, updated_at FROM extensions",
+            $tail
+        )
+    };
+}
 
 pub fn validate_profile_scope(profile_id: &str) -> Result<()> {
     if profile_id != ALL_PROFILES {
@@ -122,7 +129,7 @@ pub fn missing_required(manifest: &Manifest, inputs: &[InputValue]) -> Vec<Strin
 
 impl Store {
     pub async fn extensions(&self) -> Result<Vec<ExtensionRecord>> {
-        sqlx::query(&format!("SELECT {COLUMNS} FROM extensions ORDER BY name"))
+        sqlx::query(select_extensions!(" ORDER BY name"))
             .fetch_all(self.reader())
             .await?
             .iter()
@@ -137,7 +144,7 @@ impl Store {
     }
 
     pub async fn find_extension(&self, name: &str) -> Result<Option<ExtensionRecord>> {
-        sqlx::query(&format!("SELECT {COLUMNS} FROM extensions WHERE name = ?"))
+        sqlx::query(select_extensions!(" WHERE name = ?"))
             .bind(name)
             .fetch_optional(self.reader())
             .await?
@@ -198,8 +205,8 @@ impl Store {
     }
 
     pub async fn enabled_extensions(&self, profile_id: &str) -> Result<Vec<ExtensionRecord>> {
-        sqlx::query(&format!(
-            "SELECT {COLUMNS} FROM extensions WHERE COALESCE((SELECT enabled FROM extension_installations WHERE extension_name = extensions.name AND profile_id = ?1), (SELECT enabled FROM extension_installations WHERE extension_name = extensions.name AND profile_id = ''), 0) = 1 ORDER BY name"
+        sqlx::query(select_extensions!(
+            " WHERE COALESCE((SELECT enabled FROM extension_installations WHERE extension_name = extensions.name AND profile_id = ?1), (SELECT enabled FROM extension_installations WHERE extension_name = extensions.name AND profile_id = ''), 0) = 1 ORDER BY name"
         ))
         .bind(profile_id)
         .fetch_all(self.reader())

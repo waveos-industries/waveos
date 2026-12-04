@@ -21,11 +21,13 @@ pub async fn apply(pool: &SqlitePool) -> Result<()> {
     if applied == MIGRATIONS.len() {
         return Ok(());
     }
-    for sql in MIGRATIONS.iter().skip(applied) {
+    for sql in MIGRATIONS.iter().copied().skip(applied) {
         sqlx::query(sql).execute(&mut *tx).await?;
     }
     let pragma = format!("PRAGMA user_version = {}", MIGRATIONS.len());
-    sqlx::query(&pragma).execute(&mut *tx).await?;
+    sqlx::query(sqlx::AssertSqlSafe(pragma))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
