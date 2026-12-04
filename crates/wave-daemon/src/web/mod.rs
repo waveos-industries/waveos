@@ -25,9 +25,9 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Notify, Semaphore, watch};
 use wave_core::redaction::Redactor;
-use wave_core::{config::Config, engine::Engine, store::Store};
+use wave_core::{ErrorKind, config::Config, engine::Engine, store::Store};
 
 pub(super) struct App {
     root: PathBuf,
@@ -38,31 +38,140 @@ pub(super) struct App {
     runs: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     capacity: Arc<Semaphore>,
     terminal_active: AtomicBool,
-    stopping: AtomicBool,
     terminal_cancel: Notify,
+    session: Session,
+    shutdown: watch::Sender<bool>,
+    changes: Arc<watch::Sender<u64>>,
+}
+
+pub(super) struct Session {
+    token: String,
+    cookie: String,
+}
+
+impl Session {
+    fn new(token: String, port: u16) -> Result<Self> {
+        anyhow::ensure!(
+            token.len() >= 32
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "Web session token must be at least 32 URL-safe characters"
+        );
+        Ok(Self {
+            token,
+            cookie: format!("waveos_session_{port}"),
+        })
+    }
+
+    fn matches(&self, candidate: &str) -> bool {
+        wave_core::security::constant_time_eq(candidate.as_bytes(), self.token.as_bytes())
+    }
+
+    fn accepts(&self, headers: &header::HeaderMap) -> bool {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .any(|(name, value)| name == self.cookie && self.matches(value))
+    }
+
+    fn set_cookie(&self) -> String {
+        format!(
+            "{}={}; Path=/; HttpOnly; SameSite=Lax",
+            self.cookie, self.token
+        )
+    }
 }
 
 impl App {
     async fn redactor(&self) -> Result<Redactor> {
         Ok(Redactor::for_config(&Config::load(&self.root)?, &self.store).await?)
     }
+
+    fn is_stopping(&self) -> bool {
+        *self.shutdown.borrow()
+    }
+
+    fn begin_shutdown(&self) {
+        self.shutdown.send_replace(true);
+        self.terminal_cancel.notify_one();
+    }
+
+    pub(super) async fn stopped(&self) {
+        let mut shutdown = self.shutdown.subscribe();
+        if !until_stopped(&mut shutdown).await {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn notify_change(&self) {
+        notify(&self.changes);
+    }
+
+    async fn describe(&self, error: &anyhow::Error) -> String {
+        match self.redactor().await {
+            Ok(redactor) => redactor.redact(&format!("{error:#}")),
+            Err(_) => "Não foi possível carregar a política de proteção de credenciais".into(),
+        }
+    }
 }
 
 type Shared = Arc<App>;
-pub(super) struct ApiError(String);
+pub(super) struct ApiError {
+    status: StatusCode,
+    message: String,
+}
 pub(super) type ApiResult<T> = std::result::Result<T, ApiError>;
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(error: E) -> Self {
-        Self(format!("{:#}", error.into()))
+        let error = error.into();
+        Self {
+            status: status_for(&error),
+            message: format!("{error:#}"),
+        }
     }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (StatusCode::BAD_REQUEST, Json(json!({"error":self.0}))).into_response()
+        (self.status, Json(json!({"error":self.message}))).into_response()
     }
 }
 
-async fn make_app(root: PathBuf, port: u16) -> Result<Shared> {
+pub(super) fn conflict(message: &str) -> anyhow::Error {
+    wave_core::Error::Conflict(message.to_owned()).into()
+}
+
+fn status_for(error: &anyhow::Error) -> StatusCode {
+    for cause in error.chain() {
+        if let Some(error) = cause.downcast_ref::<wave_core::Error>() {
+            return match error.kind() {
+                ErrorKind::Invalid => StatusCode::BAD_REQUEST,
+                ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                ErrorKind::Conflict => StatusCode::CONFLICT,
+                ErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+        }
+        if cause.is::<serde_json::Error>()
+            || cause.is::<toml::de::Error>()
+            || cause.is::<toml::ser::Error>()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+    }
+    StatusCode::BAD_REQUEST
+}
+
+async fn make_app(root: PathBuf, port: u16, token: String) -> Result<Shared> {
+    let session = Session::new(token, port)?;
     let root = root.canonicalize()?;
     Config::load(&root)?;
     let secrets = wave_core::extensions::secrets::SecretStore::system(&root);
@@ -75,14 +184,101 @@ async fn make_app(root: PathBuf, port: u16) -> Result<Shared> {
         runs: Mutex::new(HashMap::new()),
         capacity: Arc::new(Semaphore::new(8)),
         terminal_active: AtomicBool::new(false),
-        stopping: AtomicBool::new(false),
         terminal_cancel: Notify::new(),
+        session,
+        shutdown: watch::channel(false).0,
+        changes: Arc::new(watch::channel(0).0),
     });
+    tokio::spawn(monitor_changes(
+        app.store.clone(),
+        app.root.clone(),
+        app.changes.clone(),
+        app.shutdown.subscribe(),
+    ));
     Ok(app)
 }
 
-pub async fn application(root: PathBuf, port: u16) -> Result<Router> {
-    Ok(routes(make_app(root, port).await?))
+const EXTERNAL_CHANGE_POLL: Duration = Duration::from_secs(2);
+const SNAPSHOT_DEBOUNCE: Duration = Duration::from_millis(100);
+
+async fn until_stopped(shutdown: &mut watch::Receiver<bool>) -> bool {
+    shutdown.wait_for(|stopping| *stopping).await.is_ok()
+}
+
+fn notify(changes: &watch::Sender<u64>) {
+    changes.send_modify(|version| *version = version.wrapping_add(1));
+}
+
+async fn config_stamp(root: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let metadata = tokio::fs::metadata(root.join("waveos.toml")).await.ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+async fn monitor_changes(
+    store: Store,
+    root: PathBuf,
+    changes: Arc<watch::Sender<u64>>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut writes = store.subscribe();
+    let mut probe = match store.change_probe().await {
+        Ok(probe) => Some(probe),
+        Err(error) => {
+            eprintln!("WaveOS: monitor de mudanças externas indisponível: {error}");
+            None
+        }
+    };
+    let mut version = match probe.as_mut() {
+        Some(probe) => probe.version().await.ok(),
+        None => None,
+    };
+    let mut config = config_stamp(&root).await;
+    let mut ticker = tokio::time::interval(EXTERNAL_CHANGE_POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = until_stopped(&mut shutdown) => break,
+            changed = writes.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                notify(&changes);
+            }
+            _ = ticker.tick() => {
+                let mut dirty = false;
+                if let Some(active) = probe.as_mut() {
+                    match active.version().await {
+                        Ok(current) if Some(current) != version => {
+                            version = Some(current);
+                            dirty = true;
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("WaveOS: falha ao verificar mudanças externas: {error}");
+                            probe = None;
+                        }
+                    }
+                }
+                let current = config_stamp(&root).await;
+                if current != config {
+                    config = current;
+                    dirty = true;
+                }
+                if dirty {
+                    notify(&changes);
+                }
+            }
+        }
+    }
+    if let Some(probe) = probe
+        && let Err(error) = probe.close().await
+    {
+        eprintln!("WaveOS: falha ao fechar o monitor de mudanças: {error}");
+    }
+}
+
+pub async fn application(root: PathBuf, port: u16, token: String) -> Result<Router> {
+    Ok(routes(make_app(root, port, token).await?))
 }
 
 fn routes(app: Shared) -> Router {
@@ -206,13 +402,20 @@ fn routes(app: Shared) -> Router {
         .with_state(app)
 }
 
-async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
-    if app.stopping.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"WaveOS está encerrando"})),
-        )
-            .into_response();
+enum Admission {
+    Proceed,
+    Respond(Response),
+}
+
+fn admit(app: &App, request: &Request) -> Admission {
+    if app.is_stopping() {
+        return Admission::Respond(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"WaveOS está encerrando"})),
+            )
+                .into_response(),
+        );
     }
     let host = request
         .headers()
@@ -221,6 +424,18 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         .unwrap_or_default();
     let allowed =
         host == format!("127.0.0.1:{}", app.port) || host == format!("localhost:{}", app.port);
+    if !allowed {
+        return Admission::Respond(forbidden());
+    }
+    let path = request.uri().path();
+    if path == "/"
+        && let Some(candidate) = request.uri().query().and_then(bootstrap_token)
+    {
+        return Admission::Respond(bootstrap(&app.session, candidate));
+    }
+    if !app.session.accepts(request.headers()) {
+        return Admission::Respond(unauthorized(path.starts_with("/api/")));
+    }
     let mutation = !matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
@@ -234,49 +449,114 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         .headers()
         .get("x-waveos-client")
         .is_some_and(|v| v == "web");
-    if !allowed || (mutation && (!safe_origin || !marked)) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"Acesso local de mesma origem necessário"})),
-        )
-            .into_response();
+    if mutation && (!safe_origin || !marked) {
+        return Admission::Respond(forbidden());
     }
-    let redactor = if request.uri().path().starts_with("/api/") {
-        match app.redactor().await {
-            Ok(redactor) => Some(redactor),
-            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Não foi possível carregar a política de proteção de credenciais"}))).into_response(),
+    Admission::Proceed
+}
+
+fn bootstrap_token(query: &str) -> Option<&str> {
+    query.split('&').find_map(|pair| pair.strip_prefix("auth="))
+}
+
+fn bootstrap(session: &Session, candidate: &str) -> Response {
+    if !session.matches(candidate) {
+        return unauthorized(false);
+    }
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    response
+        .headers_mut()
+        .insert(header::LOCATION, header::HeaderValue::from_static("/"));
+    match header::HeaderValue::from_str(&session.set_cookie()) {
+        Ok(cookie) => {
+            response.headers_mut().insert(header::SET_COOKIE, cookie);
+            response
         }
-    } else {
-        None
-    };
-    let mut response = next.run(request).await;
-    if (response.status().is_client_error() || response.status().is_server_error())
-        && let Some(redactor) = redactor
-    {
-        let (mut parts, body) = response.into_parts();
-        let body = match axum::body::to_bytes(body, 2_000_000).await {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(mut value) => {
-                    redactor.redact_json(&mut value);
-                    value.to_string()
-                }
-                Err(_) => redactor.redact(&String::from_utf8_lossy(&bytes)),
-            },
-            Err(_) => json!({"error":"Não foi possível ler a resposta de erro"}).to_string(),
-        };
-        parts.headers.remove(header::CONTENT_LENGTH);
-        response = Response::from_parts(parts, axum::body::Body::from(body));
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Não foi possível iniciar a sessão"})),
+        )
+            .into_response(),
     }
-    response.headers_mut().insert(
+}
+
+fn forbidden() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"error":"Acesso local de mesma origem necessário"})),
+    )
+        .into_response()
+}
+
+fn unauthorized(api: bool) -> Response {
+    const MESSAGE: &str =
+        "Sessão do WaveOS ausente ou inválida. Abra o endereço exibido pelo comando wave ui.";
+    if api {
+        (StatusCode::UNAUTHORIZED, Json(json!({"error":MESSAGE}))).into_response()
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Html(format!(
+                "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><title>WaveOS</title></head><body><p>{MESSAGE}</p></body></html>"
+            )),
+        )
+            .into_response()
+    }
+}
+
+async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let mut response = match admit(&app, &request) {
+        Admission::Respond(response) => response,
+        Admission::Proceed => {
+            let api = request.uri().path().starts_with("/api/");
+            let response = next.run(request).await;
+            if api && (response.status().is_client_error() || response.status().is_server_error()) {
+                redact_error_response(&app, response).await
+            } else {
+                response
+            }
+        }
+    };
+    let headers = response.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
-    response.headers_mut().insert(
+    headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         header::HeaderValue::from_static("nosniff"),
     );
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,header::HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; \
+             base-uri 'none'; form-action 'self'",
+        ),
+    );
     response
+}
+
+async fn redact_error_response(app: &App, response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 2_000_000).await;
+    let body = match (app.redactor().await, bytes) {
+        (Ok(redactor), Ok(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(mut value) => {
+                redactor.redact_json(&mut value);
+                value.to_string()
+            }
+            Err(_) => redactor.redact(&String::from_utf8_lossy(&bytes)),
+        },
+        (Err(_), _) => {
+            parts.status = StatusCode::INTERNAL_SERVER_ERROR;
+            json!({"error":"Não foi possível carregar a política de proteção de credenciais"})
+                .to_string()
+        }
+        (_, Err(_)) => json!({"error":"Não foi possível ler a resposta de erro"}).to_string(),
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(body))
 }
 
 async fn snapshot(State(app): State<Shared>) -> ApiResult<Json<Value>> {
@@ -298,47 +578,111 @@ async fn snapshot_value(app: &Shared) -> Result<Value> {
     Ok(value)
 }
 
+struct EventFeed {
+    app: Shared,
+    changes: watch::Receiver<u64>,
+    shutdown: watch::Receiver<bool>,
+    last: Option<String>,
+    first: bool,
+}
+
+impl EventFeed {
+    async fn changed(&mut self) -> bool {
+        tokio::select! {
+            _ = until_stopped(&mut self.shutdown) => return false,
+            changed = self.changes.changed() => if changed.is_err() {
+                return false;
+            },
+        }
+        tokio::select! {
+            _ = until_stopped(&mut self.shutdown) => false,
+            _ = tokio::time::sleep(SNAPSHOT_DEBOUNCE) => true,
+        }
+    }
+
+    async fn next(mut self) -> Option<(Event, Self)> {
+        loop {
+            if !std::mem::take(&mut self.first) && !self.changed().await {
+                return None;
+            }
+            if self.app.is_stopping() {
+                return None;
+            }
+            self.changes.borrow_and_update();
+            match snapshot_value(&self.app).await {
+                Ok(value) => {
+                    let data = value.to_string();
+                    if self.last.as_deref() == Some(data.as_str()) {
+                        continue;
+                    }
+                    self.last = Some(data.clone());
+                    return Some((Event::default().event("snapshot").data(data), self));
+                }
+                Err(error) => {
+                    self.last = None;
+                    let message = self.app.describe(&error).await;
+                    return Some((Event::default().event("problem").data(message), self));
+                }
+            }
+        }
+    }
+}
+
 async fn events(
     State(app): State<Shared>,
 ) -> Sse<impl futures::Stream<Item = std::result::Result<Event, std::convert::Infallible>>> {
-    let stream = futures::stream::unfold((app, true), |(app, first)| async move {
-        if app.stopping.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
-        if !first {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        if app.stopping.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
-        let event = match snapshot_value(&app).await {
-            Ok(value) => Event::default().event("snapshot").data(value.to_string()),
-            Err(error) => {
-                let message = match app.redactor().await {
-                    Ok(redactor) => redactor.redact(&error.to_string()),
-                    Err(_) => {
-                        "Não foi possível carregar o estado e a política de proteção de credenciais"
-                            .into()
-                    }
-                };
-                Event::default().event("problem").data(message)
-            }
-        };
-        Some((Ok(event), (app, false)))
+    let feed = EventFeed {
+        changes: app.changes.subscribe(),
+        shutdown: app.shutdown.subscribe(),
+        app,
+        last: None,
+        first: true,
+    };
+    let stream = futures::stream::unfold(feed, |feed| async move {
+        feed.next().await.map(|(event, feed)| (Ok(event), feed))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-pub(super) async fn wait_shutdown(app: &Shared) {
-    while !app.stopping.load(std::sync::atomic::Ordering::Acquire) {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+struct PrivateFile(PathBuf);
+
+impl PrivateFile {
+    fn create(path: PathBuf, contents: &str) -> Result<Self> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(contents.as_bytes())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "WaveOS: não foi possível remover {}: {error}",
+                self.0.display()
+            );
+        }
     }
 }
 
 pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     let root = root.canonicalize()?;
     let _lock = wave_core::workspace::Lock::acquire(&root.join(".waveos/locks/web.lock"))?;
-    let app = make_app(root, port).await?;
+    let token = wave_core::security::random_token()?;
+    let _token_file = PrivateFile::create(root.join(".waveos/web.token"), &token)?;
+    let app = make_app(root, port, token.clone()).await?;
     Engine::new(
         app.root.clone(),
         Config::load(&app.root)?,
@@ -347,17 +691,27 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     .recover()
     .await?;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-    println!("WaveOS · http://127.0.0.1:{port}");
-    if open {
+    let address = format!("http://127.0.0.1:{port}/?auth={token}");
+    println!("WaveOS · {address}");
+    let _launcher = if open {
+        let launcher = PrivateFile::create(
+            app.root.join(".waveos/web-open.html"),
+            &format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={address}\"></head><body><a href=\"{address}\">WaveOS</a></body></html>"
+            ),
+        )?;
         let program = if cfg!(target_os = "macos") {
             "open"
         } else {
             "xdg-open"
         };
-        let _ = std::process::Command::new(program)
-            .arg(format!("http://127.0.0.1:{port}"))
-            .spawn();
-    }
+        if let Err(error) = std::process::Command::new(program).arg(&launcher.0).spawn() {
+            eprintln!("WaveOS: não foi possível abrir o navegador ({error}); use o endereço acima");
+        }
+        Some(launcher)
+    } else {
+        None
+    };
     let scheduler = tokio::spawn(catalog::scheduler(app.clone()));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let stopped = Arc::new(Notify::new());
@@ -365,10 +719,7 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     let shutdown_app = app.clone();
     let watcher = tokio::spawn(async move {
         tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate.recv()=>{}}
-        shutdown_app
-            .stopping
-            .store(true, std::sync::atomic::Ordering::Release);
-        shutdown_app.terminal_cancel.notify_one();
+        shutdown_app.begin_shutdown();
         for (_, job) in shutdown_app.runs.lock().await.drain() {
             job.abort();
             let _ = job.await;
@@ -397,9 +748,11 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     clippy::unwrap_used,
     reason = "Fixture setup errors must fail the test"
 )]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use futures::StreamExt;
+
+    pub(crate) const SESSION: &str = "fixture-session-0123456789abcdefghijklmnop";
 
     #[tokio::test]
     async fn event_stream_finishes_when_shutdown_starts() {
@@ -410,17 +763,112 @@ mod tests {
             .output()
             .unwrap();
         wave_core::project::init(root.path()).await.unwrap();
-        let app = make_app(root.path().to_owned(), 4321).await.unwrap();
+        let app = make_app(root.path().to_owned(), 4321, SESSION.into())
+            .await
+            .unwrap();
         let response = events(State(app.clone())).await.into_response();
         let mut stream = response.into_body().into_data_stream();
         assert!(stream.next().await.is_some());
-        app.stopping
-            .store(true, std::sync::atomic::Ordering::Release);
+        app.begin_shutdown();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), stream.next())
                 .await
                 .unwrap()
                 .is_none()
         );
+    }
+
+    async fn fixture_app() -> (tempfile::TempDir, Shared) {
+        let root = tempfile::tempdir().unwrap();
+        std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        wave_core::project::init(root.path()).await.unwrap();
+        let app = make_app(root.path().to_owned(), 4321, SESSION.into())
+            .await
+            .unwrap();
+        (root, app)
+    }
+
+    async fn next_event(
+        stream: &mut (
+                 impl futures::Stream<Item = std::result::Result<axum::body::Bytes, axum::Error>> + Unpin
+             ),
+        wait: Duration,
+    ) -> Option<String> {
+        let mut text = String::new();
+        loop {
+            let frame = tokio::time::timeout(wait, stream.next()).await.ok()??;
+            text.push_str(&String::from_utf8_lossy(&frame.unwrap()));
+            if text.ends_with("\n\n") {
+                return Some(text);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn event_stream_sends_snapshots_only_when_state_changes() {
+        let (_root, app) = fixture_app().await;
+        let response = events(State(app.clone())).await.into_response();
+        let mut stream = response.into_body().into_data_stream();
+        let first = next_event(&mut stream, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(first.starts_with("event: snapshot"));
+        assert!(
+            next_event(&mut stream, Duration::from_millis(1500))
+                .await
+                .is_none()
+        );
+        app.store
+            .record("TASK-NOISE", "agent_chunk", &"text")
+            .await
+            .unwrap();
+        assert!(
+            next_event(&mut stream, Duration::from_millis(600))
+                .await
+                .is_none()
+        );
+        app.store
+            .insert(&wave_core::domain::Task::new(
+                "TASK-SSE".into(),
+                "fixture".into(),
+                1,
+                1,
+            ))
+            .await
+            .unwrap();
+        let changed = next_event(&mut stream, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(changed.contains("TASK-SSE"));
+        app.begin_shutdown();
+    }
+
+    #[tokio::test]
+    async fn event_stream_reports_changes_written_by_another_process() {
+        let (root, app) = fixture_app().await;
+        let response = events(State(app.clone())).await.into_response();
+        let mut stream = response.into_body().into_data_stream();
+        next_event(&mut stream, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let other = Store::open(root.path()).await.unwrap();
+        other
+            .insert(&wave_core::domain::Task::new(
+                "TASK-EXTERNAL".into(),
+                "fixture".into(),
+                1,
+                1,
+            ))
+            .await
+            .unwrap();
+        let changed = next_event(&mut stream, EXTERNAL_CHANGE_POLL * 3)
+            .await
+            .unwrap();
+        assert!(changed.contains("TASK-EXTERNAL"));
+        app.begin_shutdown();
     }
 }

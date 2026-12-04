@@ -4,7 +4,7 @@
 )]
 
 use std::{process::Command, time::Duration};
-use wave_core::{process::run_command, workspace::Workspace};
+use wave_core::{domain::WorkspaceMode, process::run_command, workspace::Workspace};
 
 #[tokio::test]
 async fn command_reports_failure_and_output() {
@@ -44,17 +44,17 @@ async fn branch_has_exclusive_writer() {
         .current_dir(dir.path())
         .status()
         .unwrap();
-    let first = Workspace::acquire(dir.path(), "TASK-1", "branch")
+    let first = Workspace::acquire(dir.path(), "TASK-1", WorkspaceMode::Branch)
         .await
         .unwrap();
     assert!(
-        Workspace::acquire(dir.path(), "TASK-2", "branch")
+        Workspace::acquire(dir.path(), "TASK-2", WorkspaceMode::Branch)
             .await
             .is_err()
     );
     drop(first);
     assert!(
-        Workspace::acquire(dir.path(), "TASK-2", "branch")
+        Workspace::acquire(dir.path(), "TASK-2", WorkspaceMode::Branch)
             .await
             .is_ok()
     );
@@ -130,7 +130,7 @@ async fn fingerprint_covers_changes_before_a_large_diff_tail() {
                 .success()
         );
     }
-    let workspace = Workspace::acquire(dir.path(), "TASK-1", "branch")
+    let workspace = Workspace::acquire(dir.path(), "TASK-1", WorkspaceMode::Branch)
         .await
         .unwrap();
     std::fs::write(dir.path().join("a.txt"), "first\n").unwrap();
@@ -167,7 +167,7 @@ async fn worktree_changes_are_isolated_from_main_checkout() {
                 .success()
         );
     }
-    let workspace = Workspace::acquire(dir.path(), "TASK-1", "worktree")
+    let workspace = Workspace::acquire(dir.path(), "TASK-1", WorkspaceMode::Worktree)
         .await
         .unwrap();
     std::fs::write(workspace.path.join("file.txt"), "task").unwrap();
@@ -175,7 +175,7 @@ async fn worktree_changes_are_isolated_from_main_checkout() {
         std::fs::read_to_string(dir.path().join("file.txt")).unwrap(),
         "base"
     );
-    let main = Workspace::acquire(dir.path(), "TASK-2", "branch")
+    let main = Workspace::acquire(dir.path(), "TASK-2", WorkspaceMode::Branch)
         .await
         .unwrap();
     assert!(

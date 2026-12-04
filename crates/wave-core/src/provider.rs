@@ -56,11 +56,7 @@ pub async fn complete(
         ));
     }
     crate::config::validate_endpoint(&model.endpoint)?;
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| Error::Invalid("Cannot initialize HTTP client".into()))?;
+    let client = crate::net::http_client(timeout, crate::net::Redirects::Refuse)?;
     let input_bound = u64::try_from(system.len() + prompt.len())
         .map_err(|_| Error::Invalid("Prompt too large".into()))?
         .checked_add(2048)
@@ -81,17 +77,27 @@ pub async fn complete(
         .map_err(|_| Error::Invalid("Provider request configuration is invalid".into()))?;
     store.reserve(task_id, cost_bound, tokens_bound).await?;
     let operation = async {
-        let mut response = client.execute(request).await.map_err(|_| Error::Invalid("Provider request failed; reserved budget retained as spent because billing is unknown".into()))?;
+        let response = client.execute(request).await.map_err(|_| {
+            Error::Invalid(
+                "Provider request failed; reserved budget retained as spent because billing is unknown"
+                    .into(),
+            )
+        })?;
         if !response.status().is_success() {
             let code=response.status().as_u16();
             if matches!(code,400|401|403|404|422|429) { store.settle(task_id,0,0).await?; }
             return Err(Error::Invalid(format!("Provider returned HTTP {code}")));
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Invalid("Provider response interrupted".into()))? {
-            if bytes.len() + chunk.len() > 4_000_000 { return Err(Error::Invalid("Provider response exceeds 4 MB".into())); }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = crate::net::read_capped(response, 4_000_000)
+            .await
+            .map_err(|failure| match failure {
+                crate::net::ReadFailure::TooLarge(_) => {
+                    Error::Invalid("Provider response exceeds 4 MB".into())
+                }
+                crate::net::ReadFailure::Transport(_) => {
+                    Error::Invalid("Provider response interrupted".into())
+                }
+            })?;
         let body: Value = serde_json::from_slice(&bytes)?;
         account_response(store,task_id,model,&body,Bounds {input:input_bound,output:output_bound,cost:cost_bound}).await
     }.await;
@@ -249,10 +255,6 @@ pub fn apply_changes(root: &Path, completion: &Completion) -> Result<()> {
         written.push(index);
     }
     Ok(())
-}
-
-pub fn redact(text: &str, key_env: &str) -> String {
-    crate::redaction::Redactor::from_env([key_env]).redact(text)
 }
 
 #[cfg(test)]

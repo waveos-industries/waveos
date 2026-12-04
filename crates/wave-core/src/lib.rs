@@ -7,6 +7,7 @@ pub mod extensions;
 pub mod ipc;
 pub mod marketplace;
 mod migrations;
+pub mod net;
 pub mod planning;
 pub mod process;
 pub mod profile;
@@ -14,6 +15,7 @@ pub mod project;
 pub mod provider;
 pub mod redaction;
 pub mod router;
+pub mod security;
 pub mod store;
 pub mod workspace;
 
@@ -21,6 +23,10 @@ pub mod workspace;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -29,6 +35,28 @@ pub enum Error {
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Config(#[from] toml::de::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    Invalid,
+    NotFound,
+    Conflict,
+    Internal,
+}
+
+impl Error {
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Invalid(_) => ErrorKind::Invalid,
+            Self::NotFound(_) | Self::Database(sqlx::Error::RowNotFound) => ErrorKind::NotFound,
+            Self::Io(error) if error.kind() == std::io::ErrorKind::NotFound => ErrorKind::NotFound,
+            Self::Conflict(_) => ErrorKind::Conflict,
+            Self::Io(_) | Self::Json(_) | Self::Database(_) | Self::Config(_) => {
+                ErrorKind::Internal
+            }
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

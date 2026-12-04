@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, Result, domain::WorkspaceMode};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -20,7 +20,15 @@ pub struct Trust {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspace {
-    pub default_mode: String,
+    pub default_mode: WorkspaceMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Acp,
+    Openai,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,7 +54,7 @@ pub struct Models {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Model {
-    pub transport: String,
+    pub transport: Transport,
     pub name: String,
     pub command: Vec<String>,
     pub endpoint: String,
@@ -59,7 +67,7 @@ pub struct Model {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            default_mode: "branch".into(),
+            default_mode: WorkspaceMode::Branch,
         }
     }
 }
@@ -80,7 +88,7 @@ impl Default for Policy {
 impl Default for Model {
     fn default() -> Self {
         Self {
-            transport: "acp".into(),
+            transport: Transport::Acp,
             name: String::new(),
             command: Vec::new(),
             endpoint: String::new(),
@@ -98,11 +106,6 @@ impl Config {
         Ok(config)
     }
     pub fn validate(&self) -> Result<()> {
-        if !matches!(self.workspace.default_mode.as_str(), "branch" | "worktree") {
-            return Err(Error::Invalid(
-                "workspace.default_mode must be branch or worktree".into(),
-            ));
-        }
         if self.policy.max_attempts == 0
             || self.policy.timeout_secs == 0
             || self.policy.context_bytes == 0
@@ -112,11 +115,8 @@ impl Config {
             return Err(Error::Invalid("Policy limits must be positive".into()));
         }
         for model in [&self.models.fast, &self.models.deep] {
-            if !matches!(model.transport.as_str(), "acp" | "openai") || model.max_output_tokens == 0
-            {
-                return Err(Error::Invalid(
-                    "Invalid model transport or output limit".into(),
-                ));
+            if model.max_output_tokens == 0 {
+                return Err(Error::Invalid("Model output limit must be positive".into()));
             }
             if !model.endpoint.is_empty() {
                 validate_endpoint(&model.endpoint)?;

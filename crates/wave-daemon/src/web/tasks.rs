@@ -14,7 +14,7 @@ pub(super) struct Input {
     title: String,
     prompt: Option<String>,
     verify: Vec<String>,
-    mode: Option<String>,
+    mode: Option<wave_core::domain::WorkspaceMode>,
     tier: Option<Tier>,
     agent: Option<String>,
     context: Option<Vec<String>>,
@@ -31,12 +31,6 @@ fn populate(task: &mut Task, input: Input) -> Result<()> {
         input.verify.first().is_some_and(|s| !s.trim().is_empty()),
         "Informe o comando de verificação como uma lista de argumentos"
     );
-    if let Some(mode) = &input.mode {
-        anyhow::ensure!(
-            matches!(mode.as_str(), "branch" | "worktree"),
-            "Modo de workspace inválido"
-        );
-    }
     task.title = input.title;
     task.prompt = input
         .prompt
@@ -130,36 +124,42 @@ pub(super) async fn detail(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let task = app.store.get(&id).await?;
+    let redactor = app.redactor().await?;
     let context = task_pack(
         &app.root,
         &task,
         Config::load(&app.root)?.policy.context_bytes,
+        &redactor,
     )
     .map_err(|e| e.to_string());
-    let mut value = json!({"task":task,"events":app.store.events(&id).await?,"context":context.as_ref().ok(),"context_error":context.err()});
-    app.redactor().await?.redact_json(&mut value);
+    let mut value = json!({
+        "task": task,
+        "events": app.store.events(&id).await?,
+        "context": context.as_ref().ok(),
+        "context_error": context.err(),
+    });
+    redactor.redact_json(&mut value);
     Ok(Json(value))
 }
 
 pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
-    anyhow::ensure!(
-        !app.stopping.load(std::sync::atomic::Ordering::Acquire),
-        "O WaveOS está encerrando"
-    );
+    anyhow::ensure!(!app.is_stopping(), "O WaveOS está encerrando");
     anyhow::ensure!(
         !app.terminal_active
             .load(std::sync::atomic::Ordering::Acquire),
-        "Um comando manual está em execução; aguarde ou interrompa antes de iniciar um agente"
+        super::conflict(
+            "Um comando manual está em execução; aguarde ou interrompa antes de iniciar um agente"
+        )
     );
     validate_id(id)?;
     let mut runs = app.runs.lock().await;
     anyhow::ensure!(
         runs.get(id).is_none_or(|job| job.is_finished()),
-        "Esta tarefa já está em execução"
+        super::conflict("Esta tarefa já está em execução")
     );
     anyhow::ensure!(
         app.store.get(id).await?.state == TaskState::Planned,
-        "A tarefa precisa estar planejada para executar"
+        super::conflict("A tarefa precisa estar planejada para executar")
     );
     let admission = files::writer_lock(app, Some(id)).await?;
     drop(admission);
@@ -167,7 +167,7 @@ pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
         .capacity
         .clone()
         .try_acquire_owned()
-        .map_err(|_| anyhow::anyhow!("Limite de oito execuções simultâneas atingido"))?;
+        .map_err(|_| super::conflict("Limite de oito execuções simultâneas atingido"))?;
     let engine = Engine::new(
         app.root.clone(),
         Config::load(&app.root)?,
@@ -179,16 +179,24 @@ pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
     let job = tokio::spawn(async move {
         let _permit = permit;
         if let Err(error) = engine.run(&id_owned).await {
-            let _ = state
+            let message = redactor.redact(&error.to_string());
+            if let Err(failure) = state
                 .store
-                .record(
-                    &id_owned,
-                    "execution_error",
-                    &redactor.redact(&error.to_string()),
-                )
-                .await;
+                .record(&id_owned, "execution_error", &message)
+                .await
+            {
+                eprintln!(
+                    "WaveOS: falha ao registrar o erro de {id_owned}: {}",
+                    redactor.redact(&failure.to_string())
+                );
+            }
         }
-        let _ = wave_core::project::export_tasks(&state.root, &state.store).await;
+        if let Err(failure) = wave_core::project::export_tasks(&state.root, &state.store).await {
+            eprintln!(
+                "WaveOS: falha ao exportar tarefas: {}",
+                redactor.redact(&failure.to_string())
+            );
+        }
     });
     runs.retain(|_, job| !job.is_finished());
     runs.insert(id.to_owned(), job);

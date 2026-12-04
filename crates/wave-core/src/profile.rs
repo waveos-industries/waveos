@@ -42,7 +42,7 @@ fn clean_name(name: &str) -> Result<String> {
 
 fn conflict(error: sqlx::Error, id: &str, name: &str) -> Error {
     match &error {
-        sqlx::Error::Database(database) if database.is_unique_violation() => Error::Invalid(
+        sqlx::Error::Database(database) if database.is_unique_violation() => Error::Conflict(
             format!("A profile with id {id} or name {name} already exists"),
         ),
         _ => Error::Database(error),
@@ -52,7 +52,7 @@ fn conflict(error: sqlx::Error, id: &str, name: &str) -> Error {
 impl Store {
     pub async fn profiles(&self) -> Result<Vec<Profile>> {
         sqlx::query("SELECT id, name, active, created_at, updated_at FROM profiles ORDER BY name COLLATE NOCASE")
-            .fetch_all(self.pool())
+            .fetch_all(self.reader())
             .await?
             .iter()
             .map(from_row)
@@ -62,19 +62,19 @@ impl Store {
     pub async fn profile(&self, id: &str) -> Result<Profile> {
         sqlx::query("SELECT id, name, active, created_at, updated_at FROM profiles WHERE id = ?")
             .bind(id)
-            .fetch_optional(self.pool())
+            .fetch_optional(self.reader())
             .await?
             .as_ref()
             .map(from_row)
             .transpose()?
-            .ok_or_else(|| Error::Invalid(format!("Unknown profile: {id}")))
+            .ok_or_else(|| Error::NotFound(format!("Unknown profile: {id}")))
     }
 
     pub async fn active_profile(&self) -> Result<Profile> {
         sqlx::query(
             "SELECT id, name, active, created_at, updated_at FROM profiles WHERE active = 1",
         )
-        .fetch_one(self.pool())
+        .fetch_one(self.reader())
         .await
         .map_err(Error::from)
         .and_then(|row| from_row(&row))
@@ -86,9 +86,10 @@ impl Store {
         sqlx::query("INSERT INTO profiles (id, name) VALUES (?, ?)")
             .bind(id)
             .bind(&name)
-            .execute(self.pool())
+            .execute(self.writer())
             .await
             .map_err(|error| conflict(error, id, &name))?;
+        self.touch();
         self.profile(id).await
     }
 
@@ -99,23 +100,24 @@ impl Store {
         )
         .bind(&name)
         .bind(id)
-        .execute(self.pool())
+        .execute(self.writer())
         .await
         .map_err(|error| conflict(error, id, &name))?;
         if result.rows_affected() != 1 {
-            return Err(Error::Invalid(format!("Unknown profile: {id}")));
+            return Err(Error::NotFound(format!("Unknown profile: {id}")));
         }
+        self.touch();
         self.profile(id).await
     }
 
     pub async fn activate_profile(&self, id: &str) -> Result<Profile> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.writer().begin().await?;
         let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM profiles WHERE id = ?")
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
         if exists != 1 {
-            return Err(Error::Invalid(format!("Unknown profile: {id}")));
+            return Err(Error::NotFound(format!("Unknown profile: {id}")));
         }
         sqlx::query(
             "UPDATE profiles SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE active = 1 AND id <> ?",
@@ -130,6 +132,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.touch();
         self.profile(id).await
     }
 
@@ -147,8 +150,9 @@ impl Store {
         }
         sqlx::query("DELETE FROM profiles WHERE id = ? AND active = 0")
             .bind(id)
-            .execute(self.pool())
+            .execute(self.writer())
             .await?;
+        self.touch();
         Ok(())
     }
 }

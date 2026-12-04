@@ -71,8 +71,7 @@ impl Store {
             self.add_marketplace_source(DEFAULT_LOCAL_CATALOG, SourceKind::Feed, &location, true)
                 .await?;
         }
-        let _ = self
-            .refresh_marketplace_source(DEFAULT_LOCAL_CATALOG)
+        self.refresh_marketplace_source(DEFAULT_LOCAL_CATALOG)
             .await?;
         Ok(())
     }
@@ -81,7 +80,7 @@ impl Store {
         sqlx::query(
             "SELECT s.name, s.kind, s.location, s.enabled, s.created_at, COALESCE(st.fetched_at, 0) AS fetched_at, COALESCE(st.stale, 0) AS stale, COALESCE(st.last_error, '') AS last_error, COALESCE(st.error_class, '') AS error_class, COALESCE(st.document_digest, '') AS document_digest, COALESCE(st.entries, 0) AS entries, COALESCE(st.generation, 0) AS generation FROM marketplace_sources s LEFT JOIN marketplace_catalog_state st ON st.source = s.name ORDER BY CASE s.kind WHEN 'feed' THEN 0 WHEN 'preset' THEN 1 ELSE 2 END, s.name",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.reader())
         .await?
         .iter()
         .map(source_from_row)
@@ -93,12 +92,12 @@ impl Store {
             "SELECT s.name, s.kind, s.location, s.enabled, s.created_at, COALESCE(st.fetched_at, 0) AS fetched_at, COALESCE(st.stale, 0) AS stale, COALESCE(st.last_error, '') AS last_error, COALESCE(st.error_class, '') AS error_class, COALESCE(st.document_digest, '') AS document_digest, COALESCE(st.entries, 0) AS entries, COALESCE(st.generation, 0) AS generation FROM marketplace_sources s LEFT JOIN marketplace_catalog_state st ON st.source = s.name WHERE s.name = ?",
         )
         .bind(name)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.reader())
         .await?
         .as_ref()
         .map(source_from_row)
         .transpose()?
-        .ok_or_else(|| Error::Invalid(format!("Unknown marketplace source: {name}")))
+        .ok_or_else(|| Error::NotFound(format!("Unknown marketplace source: {name}")))
     }
 
     pub async fn add_marketplace_source(
@@ -125,14 +124,15 @@ impl Store {
         .bind(kind.as_str())
         .bind(location)
         .bind(i64::from(enabled))
-        .execute(self.pool())
+        .execute(self.writer())
         .await
         .map_err(|error| match &error {
             sqlx::Error::Database(db) if db.is_unique_violation() => {
-                Error::Invalid(format!("Marketplace source {name} already exists"))
+                Error::Conflict(format!("Marketplace source {name} already exists"))
             }
             _ => Error::Database(error),
         })?;
+        self.touch();
         self.marketplace_source(name).await
     }
 
@@ -148,8 +148,9 @@ impl Store {
         sqlx::query("UPDATE marketplace_sources SET enabled = ? WHERE name = ?")
             .bind(i64::from(enabled))
             .bind(name)
-            .execute(self.pool())
+            .execute(self.writer())
             .await?;
+        self.touch();
         self.marketplace_source(name).await
     }
 
@@ -163,8 +164,9 @@ impl Store {
         }
         sqlx::query("DELETE FROM marketplace_sources WHERE name = ?")
             .bind(name)
-            .execute(self.pool())
+            .execute(self.writer())
             .await?;
+        self.touch();
         Ok(())
     }
 
@@ -172,7 +174,7 @@ impl Store {
         let src = self.marketplace_source(name).await?;
         match source::fetch(&src.name, &src.location).await {
             Ok(fetched) => {
-                let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+                let mut tx = self.writer().begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query("DELETE FROM marketplace_catalog_entries WHERE source = ?")
                     .bind(&src.name)
                     .execute(&mut *tx)
@@ -206,6 +208,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
+                self.touch();
                 Ok(RefreshResult {
                     source: src.name,
                     ok: true,
@@ -222,8 +225,9 @@ impl Store {
                 .bind(&src.name)
                 .bind(&failure.message)
                 .bind(failure.class)
-                .execute(self.pool())
+                .execute(self.writer())
                 .await?;
+                self.touch();
                 Ok(RefreshResult {
                     source: src.name,
                     ok: false,
@@ -257,12 +261,12 @@ impl Store {
         )
         .bind(source_name)
         .bind(entry_id)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.reader())
         .await?
         .as_ref()
         .map(entry_from_row)
         .transpose()?
-        .ok_or_else(|| Error::Invalid(format!("Unknown marketplace entry: {source_name}/{entry_id}")))
+        .ok_or_else(|| Error::NotFound(format!("Unknown marketplace entry: {source_name}/{entry_id}")))
     }
 
     pub async fn browse_marketplace(&self, query: &BrowseQuery) -> Result<BrowsePage> {
@@ -274,7 +278,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT e.source, e.entry_id, e.name, e.description, e.version, e.tier, e.category, e.featured, e.digest_sha256, e.payload_json FROM marketplace_catalog_entries e INNER JOIN marketplace_sources s ON s.name = e.source WHERE s.enabled = 1 ORDER BY e.name COLLATE NOCASE, e.source, e.entry_id",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.reader())
         .await?;
         let search = query
             .q

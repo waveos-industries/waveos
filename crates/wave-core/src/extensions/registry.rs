@@ -123,7 +123,7 @@ pub fn missing_required(manifest: &Manifest, inputs: &[InputValue]) -> Vec<Strin
 impl Store {
     pub async fn extensions(&self) -> Result<Vec<ExtensionRecord>> {
         sqlx::query(&format!("SELECT {COLUMNS} FROM extensions ORDER BY name"))
-            .fetch_all(self.pool())
+            .fetch_all(self.reader())
             .await?
             .iter()
             .map(record_from_row)
@@ -133,13 +133,13 @@ impl Store {
     pub async fn extension(&self, name: &str) -> Result<ExtensionRecord> {
         self.find_extension(name)
             .await?
-            .ok_or_else(|| Error::Invalid(format!("Unknown extension: {name}")))
+            .ok_or_else(|| Error::NotFound(format!("Unknown extension: {name}")))
     }
 
     pub async fn find_extension(&self, name: &str) -> Result<Option<ExtensionRecord>> {
         sqlx::query(&format!("SELECT {COLUMNS} FROM extensions WHERE name = ?"))
             .bind(name)
-            .fetch_optional(self.pool())
+            .fetch_optional(self.reader())
             .await?
             .as_ref()
             .map(record_from_row)
@@ -151,7 +151,7 @@ impl Store {
             "SELECT profile_id, enabled FROM extension_installations WHERE extension_name = ? ORDER BY profile_id",
         )
         .bind(name)
-        .fetch_all(self.pool())
+        .fetch_all(self.reader())
         .await?
         .iter()
         .map(|row| {
@@ -169,7 +169,7 @@ impl Store {
         )
         .bind(name)
         .bind(profile_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.reader())
         .await?
         .iter()
         .map(input_from_row)
@@ -192,7 +192,7 @@ impl Store {
         )
         .bind(name)
         .bind(profile_id)
-        .fetch_one(self.pool())
+        .fetch_one(self.reader())
         .await?;
         Ok(enabled == Some(1))
     }
@@ -202,7 +202,7 @@ impl Store {
             "SELECT {COLUMNS} FROM extensions WHERE COALESCE((SELECT enabled FROM extension_installations WHERE extension_name = extensions.name AND profile_id = ?1), (SELECT enabled FROM extension_installations WHERE extension_name = extensions.name AND profile_id = ''), 0) = 1 ORDER BY name"
         ))
         .bind(profile_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.reader())
         .await?
         .iter()
         .map(record_from_row)
@@ -217,7 +217,7 @@ impl Store {
         inputs: &[InputValue],
     ) -> Result<InstallOutcome> {
         validate_profile_scope(profile_id)?;
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().begin_with("BEGIN IMMEDIATE").await?;
         let existing: Option<String> =
             sqlx::query_scalar("SELECT tree_digest FROM extensions WHERE name = ?")
                 .bind(&record.name)
@@ -270,11 +270,12 @@ impl Store {
             .await?;
         }
         tx.commit().await?;
+        self.touch();
         Ok(outcome)
     }
 
     pub async fn replace_extension(&self, record: &ExtensionRecord) -> Result<Vec<String>> {
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().begin_with("BEGIN IMMEDIATE").await?;
         let updated = sqlx::query("UPDATE extensions SET version = ?, description = ?, format = ?, tier = ?, origin_source = ?, origin_entry = ?, artifact_digest = ?, tree_digest = ?, root_path = ?, manifest_json = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?")
             .bind(&record.version)
             .bind(&record.description)
@@ -353,6 +354,7 @@ impl Store {
             }
         }
         tx.commit().await?;
+        self.touch();
         Ok(disabled)
     }
 
@@ -380,9 +382,10 @@ impl Store {
         .bind(name)
         .bind(profile_id)
         .bind(i64::from(enabled))
-        .execute(self.pool())
+        .execute(self.writer())
         .await
         .map_err(|error| profile_missing(error, profile_id))?;
+        self.touch();
         Ok(())
     }
 
@@ -406,7 +409,7 @@ impl Store {
                 .bind(&input.input_id)
                 .bind(i64::from(input.secret))
                 .bind(&input.value)
-                .execute(self.pool())
+                .execute(self.writer())
                 .await
                 .map_err(|error| profile_missing(error, profile_id))?;
             }
@@ -420,16 +423,17 @@ impl Store {
                 .bind(name)
                 .bind(profile_id)
                 .bind(input_id)
-                .execute(self.pool())
+                .execute(self.writer())
                 .await?;
             }
         }
+        self.touch();
         Ok(())
     }
 
     pub async fn detach_extension(&self, name: &str, profile_id: &str) -> Result<bool> {
         validate_profile_scope(profile_id)?;
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("DELETE FROM extension_inputs WHERE extension_name = ? AND profile_id = ?")
             .bind(name)
             .bind(profile_id)
@@ -452,13 +456,14 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.touch();
         Ok(remaining == 0)
     }
 
     pub async fn referenced_roots(&self) -> Result<Vec<String>> {
         Ok(
             sqlx::query_scalar("SELECT DISTINCT root_path FROM extensions")
-                .fetch_all(self.pool())
+                .fetch_all(self.reader())
                 .await?,
         )
     }
@@ -482,7 +487,7 @@ fn input_from_row(row: &SqliteRow) -> Result<InputValue> {
 fn profile_missing(error: sqlx::Error, profile_id: &str) -> Error {
     match &error {
         sqlx::Error::Database(database) if database.message().contains("profile_not_found") => {
-            Error::Invalid(format!("Unknown profile: {profile_id}"))
+            Error::NotFound(format!("Unknown profile: {profile_id}"))
         }
         _ => Error::Database(error),
     }

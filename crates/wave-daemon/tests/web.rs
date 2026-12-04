@@ -9,6 +9,9 @@ use axum::{
 };
 use tower::ServiceExt;
 
+const SESSION: &str = "fixture-session-0123456789abcdefghijklmnop";
+const COOKIE: &str = "waveos_session_4321=fixture-session-0123456789abcdefghijklmnop";
+
 async fn app() -> (tempfile::TempDir, axum::Router) {
     let root = tempfile::tempdir().unwrap();
     std::process::Command::new("git")
@@ -17,7 +20,7 @@ async fn app() -> (tempfile::TempDir, axum::Router) {
         .output()
         .unwrap();
     wave_core::project::init(root.path()).await.unwrap();
-    let app = wave_daemon::web::application(root.path().to_owned(), 4321)
+    let app = wave_daemon::web::application(root.path().to_owned(), 4321, SESSION.into())
         .await
         .unwrap();
     (root, app)
@@ -75,6 +78,7 @@ async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_read
                 Request::builder()
                     .uri(format!("/api/file?path={path}"))
                     .header("host", "127.0.0.1:4321")
+                    .header("cookie", COOKIE)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -106,6 +110,7 @@ async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_read
                     .method(method)
                     .uri(uri)
                     .header("host", "127.0.0.1:4321")
+                    .header("cookie", COOKIE)
                     .header("x-waveos-client", "web")
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
@@ -124,6 +129,7 @@ async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_read
                 .method("POST")
                 .uri("/api/terminal")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .header("x-waveos-client", "web")
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -160,6 +166,7 @@ async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_read
                 Request::builder()
                     .uri(&uri)
                     .header("host", "127.0.0.1:4321")
+                    .header("cookie", COOKIE)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -203,6 +210,7 @@ async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_read
             Request::builder()
                 .uri("/api/diff")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -222,6 +230,7 @@ async fn serves_application_and_real_empty_snapshot() {
             Request::builder()
                 .uri("/api/snapshot")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -249,6 +258,7 @@ async fn rejects_cross_origin_mutations_and_dns_rebinding() {
                     .method("POST")
                     .uri("/api/tasks")
                     .header("host", host)
+                    .header("cookie", COOKIE)
                     .header("origin", origin)
                     .header("x-waveos-client", client)
                     .header("content-type", "application/json")
@@ -270,6 +280,7 @@ async fn creates_task_with_user_selected_verification() {
                 .method("POST")
                 .uri("/api/tasks")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .header("x-waveos-client", "web")
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -293,6 +304,7 @@ async fn file_api_refuses_private_environment_files() {
             Request::builder()
                 .uri("/api/file?path=.env")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -335,6 +347,7 @@ async fn diff_excludes_private_files_even_when_git_tracks_them() {
             Request::builder()
                 .uri("/api/diff")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -351,7 +364,7 @@ async fn terminal_uses_the_same_writer_lock_as_a_worktree_agent() {
     let (root, app) = app().await;
     let store = wave_core::store::Store::open(root.path()).await.unwrap();
     let mut task = wave_core::domain::Task::new("TASK-LOCK".into(), "fixture".into(), 100, 100);
-    task.mode = Some("worktree".into());
+    task.mode = Some(wave_core::domain::WorkspaceMode::Worktree);
     task.workspace = Some(root.path().to_string_lossy().into_owned());
     store.insert(&task).await.unwrap();
     let _lock = wave_core::workspace::Lock::acquire(
@@ -364,6 +377,7 @@ async fn terminal_uses_the_same_writer_lock_as_a_worktree_agent() {
                 .method("POST")
                 .uri("/api/terminal")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .header("x-waveos-client", "web")
                 .header("content-type", "application/json")
                 .body(Body::from(
@@ -373,7 +387,7 @@ async fn terminal_uses_the_same_writer_lock_as_a_worktree_agent() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(store.documents("terminal").await.unwrap().is_empty());
 }
 
@@ -391,6 +405,7 @@ async fn task_archival_preserves_workspace_files_and_accounting() {
                 .method("DELETE")
                 .uri("/api/tasks/TASK-DELETE")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .header("x-waveos-client", "web")
                 .body(Body::empty())
                 .unwrap(),
@@ -416,6 +431,7 @@ async fn pausing_a_schedule_preserves_its_current_budget_and_run_count() {
                 .method("POST")
                 .uri("/api/schedules/SCHEDULE/toggle")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .header("x-waveos-client", "web")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"enabled":false}"#))
@@ -443,7 +459,8 @@ async fn call(
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
-        .header("host", "127.0.0.1:4321");
+        .header("host", "127.0.0.1:4321")
+        .header("cookie", COOKIE);
     if method != "GET" {
         builder = builder.header("x-waveos-client", "web");
     }
@@ -487,7 +504,7 @@ async fn profile_api_covers_the_full_lifecycle() {
         Some(r#"{"id":"other","name":"work"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, renamed) = call(
         &app,
@@ -524,6 +541,7 @@ async fn profile_mutations_require_the_client_header() {
                 .method("POST")
                 .uri("/api/profiles")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"id":"work","name":"Work"}"#))
                 .unwrap(),
@@ -724,6 +742,7 @@ registration = "dynamic"
                 .method("GET")
                 .uri("/api/oauth/callback?state=invalid&code=abc")
                 .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -742,4 +761,199 @@ registration = "dynamic"
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+async fn raw(app: &axum::Router, uri: &str, cookie: Option<&str>) -> axum::response::Response {
+    let mut builder = Request::builder().uri(uri).header("host", "127.0.0.1:4321");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    app.clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn requests_without_a_valid_session_are_rejected() {
+    let (_root, app) = app().await;
+    for uri in ["/api/snapshot", "/api/files", "/", "/app.js"] {
+        assert_eq!(
+            raw(&app, uri, None).await.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
+    for cookie in [
+        "waveos_session_4321=fixture-session-0123456789abcdefghijklmnoq",
+        "waveos_session_4321=",
+        "waveos_session_9999=fixture-session-0123456789abcdefghijklmnop",
+        "other=fixture-session-0123456789abcdefghijklmnop",
+    ] {
+        assert_eq!(
+            raw(&app, "/api/snapshot", Some(cookie)).await.status(),
+            StatusCode::UNAUTHORIZED,
+            "{cookie}"
+        );
+    }
+    let response = raw(
+        &app,
+        "/api/snapshot",
+        Some(&format!("theme=dark; {COOKIE}")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn bootstrap_url_sets_an_http_only_session_cookie_and_leaves_the_url() {
+    let (_root, app) = app().await;
+    let rejected = raw(&app, "/?auth=fixture-session-wrong", None).await;
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert!(rejected.headers().get("set-cookie").is_none());
+    let response = raw(&app, &format!("/?auth={SESSION}"), None).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["location"], "/");
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.starts_with(COOKIE), "{cookie}");
+    for attribute in ["HttpOnly", "SameSite=Lax", "Path=/"] {
+        assert!(cookie.contains(attribute), "{cookie}");
+    }
+    let pair = cookie.split(';').next().unwrap();
+    let page = raw(&app, "/", Some(pair)).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let foreign = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/?auth={SESSION}"))
+                .header("host", "evil.example:4321")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    assert!(foreign.headers().get("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn credential_policy_is_loaded_only_for_error_responses_and_fails_closed() {
+    let (root, app) = app().await;
+    std::fs::write(root.path().join("waveos.toml"), "workspace = 'invalid'").unwrap();
+    let (status, profiles) = call(&app, "GET", "/api/profiles", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(profiles.as_array().unwrap().len(), 1);
+    let (status, failure) = call(&app, "GET", "/api/snapshot", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        failure["error"],
+        "Não foi possível carregar a política de proteção de credenciais"
+    );
+}
+
+#[tokio::test]
+async fn file_api_checks_resolved_targets_and_refuses_writes_through_symlinks() {
+    let (root, app) = app().await;
+    let path = root.path();
+    std::fs::write(path.join(".env"), "fixture-private").unwrap();
+    std::fs::create_dir_all(path.join(".git/hooks")).unwrap();
+    std::fs::write(path.join(".git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
+    std::fs::write(path.join("plain.txt"), "before").unwrap();
+    std::os::unix::fs::symlink(".env", path.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink(".git/hooks/pre-commit", path.join("hook.sh")).unwrap();
+    std::os::unix::fs::symlink(".git", path.join("meta")).unwrap();
+    std::os::unix::fs::symlink("plain.txt", path.join("alias.txt")).unwrap();
+    for (relative, content) in [
+        (".npmrc", "registry"),
+        ("server.pem", "pem"),
+        ("deploy.key", "key"),
+        (".aws/credentials", "aws"),
+        (".ssh/config", "ssh"),
+        (".netrc", "netrc"),
+        (".pypirc", "pypi"),
+    ] {
+        let file = path.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+    for relative in [
+        "notes.txt",
+        "hook.sh",
+        "meta/hooks/pre-commit",
+        ".npmrc",
+        "server.pem",
+        "deploy.key",
+        ".aws/credentials",
+        ".ssh/config",
+        ".netrc",
+        ".pypirc",
+    ] {
+        let (status, _) = call(&app, "GET", &format!("/api/file?path={relative}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "read {relative}");
+    }
+    let (status, alias) = call(&app, "GET", "/api/file?path=alias.txt", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(alias["content"], "before");
+    for relative in ["notes.txt", "hook.sh", "alias.txt", "meta/hooks/pre-commit"] {
+        let body = serde_json::json!({"path":relative,"content":"echo owned"}).to_string();
+        let (status, _) = call(&app, "PUT", "/api/file", Some(&body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "write {relative}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.join(".env")).unwrap(),
+        "fixture-private"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join(".git/hooks/pre-commit")).unwrap(),
+        "#!/bin/sh\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("plain.txt")).unwrap(),
+        "before"
+    );
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/file",
+        Some(r#"{"path":"plain.txt","content":"after"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(path.join("plain.txt")).unwrap(),
+        "after"
+    );
+    let (_, listing) = call(&app, "GET", "/api/files", None).await;
+    let files: Vec<&str> = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file.as_str().unwrap())
+        .collect();
+    for hidden in [".npmrc", "server.pem", "deploy.key", ".netrc", ".pypirc"] {
+        assert!(!files.contains(&hidden), "{hidden} listed");
+    }
+}
+
+#[tokio::test]
+async fn api_errors_use_status_codes_that_match_their_cause() {
+    let (_root, app) = app().await;
+    let (status, body) = call(&app, "GET", "/api/tasks/TASK-MISSING", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(
+        &app,
+        "PUT",
+        "/api/profiles/missing",
+        Some(r#"{"name":"Ghost"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(&app, "GET", "/api/file?path=missing.txt", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(&app, "GET", "/api/file?path=../escape.txt", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

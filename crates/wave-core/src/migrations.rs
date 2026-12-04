@@ -1,11 +1,12 @@
 use crate::{Error, Result};
 use sqlx::SqlitePool;
 
-static MIGRATIONS: [&str; 4] = [
+static MIGRATIONS: [&str; 5] = [
     include_str!("migrations/001_base.sql"),
     include_str!("migrations/002_profiles.sql"),
     include_str!("migrations/003_extensions.sql"),
     include_str!("migrations/004_marketplace.sql"),
+    include_str!("migrations/005_events_task_index.sql"),
 ];
 
 pub async fn apply(pool: &SqlitePool) -> Result<()> {

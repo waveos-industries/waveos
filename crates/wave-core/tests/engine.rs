@@ -177,8 +177,7 @@ for line in sys.stdin:
     assert_eq!(task.state, State::NeedsYou);
 }
 
-#[tokio::test]
-async fn cancellation_of_running_agent_becomes_terminal() {
+async fn running_agent_cancellation(in_process: bool) {
     let dir = repo();
     let fixture = tempfile::tempdir().unwrap();
     let script = fixture.path().join("agent.py");
@@ -211,14 +210,28 @@ for line in sys.stdin:
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert_eq!(store.get("TASK-1").await.unwrap().state, State::InProgress);
-    std::fs::create_dir_all(dir.path().join(".waveos/cancel")).unwrap();
-    std::fs::write(dir.path().join(".waveos/cancel/TASK-1"), "cancel").unwrap();
+    if in_process {
+        store.request_cancel("TASK-1");
+    } else {
+        std::fs::create_dir_all(dir.path().join(".waveos/cancel")).unwrap();
+        std::fs::write(dir.path().join(".waveos/cancel/TASK-1"), "cancel").unwrap();
+    }
     tokio::time::timeout(std::time::Duration::from_secs(3), running)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(store.get("TASK-1").await.unwrap().state, State::Canceled);
+}
+
+#[tokio::test]
+async fn cancellation_of_running_agent_becomes_terminal() {
+    running_agent_cancellation(false).await;
+}
+
+#[tokio::test]
+async fn in_process_cancellation_does_not_depend_on_the_cancel_file() {
+    running_agent_cancellation(true).await;
 }
 
 #[tokio::test]
@@ -344,4 +357,70 @@ for line in sys.stdin:
         );
         pool.close().await;
     }
+}
+
+#[tokio::test]
+async fn streamed_agent_chunks_are_coalesced_without_losing_text() {
+    let dir = repo();
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("agent.py");
+    std::fs::write(
+        &script,
+        r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  for n in range(600):
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'chunk-%04d;' % n}}}}),flush=True)
+   if n == 300:
+    print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'tool_call','toolCallId':'t1','title':'midpoint','status':'completed'}}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#,
+    )
+    .unwrap();
+    let mut config = Config::default();
+    config.policy.strict_budget = false;
+    config.policy.require_red = false;
+    config.models.deep.command = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let store = Store::open(dir.path()).await.unwrap();
+    let mut task = Task::new("TASK-1".into(), "implement result".into(), 1000, 1000);
+    task.verify = vec!["true".into()];
+    store.insert(&task).await.unwrap();
+    Engine::new(dir.path().to_owned(), config, store.clone())
+        .run("TASK-1")
+        .await
+        .unwrap();
+    assert_eq!(store.get("TASK-1").await.unwrap().state, State::Done);
+    let events = store.events("TASK-1").await.unwrap();
+    let activity: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "agent_chunk" || event["kind"] == "tool_activity")
+        .collect();
+    let chunks: Vec<&str> = activity
+        .iter()
+        .filter(|event| event["kind"] == "agent_chunk")
+        .map(|event| event["payload"].as_str().unwrap())
+        .collect();
+    let expected: String = (0..600).map(|n| format!("chunk-{n:04};")).collect();
+    assert_eq!(chunks.concat(), expected);
+    assert!(chunks.len() < 600 / 10, "{} chunk events", chunks.len());
+    assert!(chunks.iter().all(|chunk| chunk.len() <= 4096));
+    let tool = activity
+        .iter()
+        .position(|event| event["kind"] == "tool_activity")
+        .unwrap();
+    let before: String = activity[..tool]
+        .iter()
+        .map(|event| event["payload"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        before,
+        (0..=300)
+            .map(|n| format!("chunk-{n:04};"))
+            .collect::<String>()
+    );
 }

@@ -432,7 +432,10 @@ async fn resolves_secret_store_refs_and_redacts_secret_values() {
         wave_core::extensions::secrets::secret_ref_for("default", "secret-ext", "api_token")
             .unwrap();
     let key = wave_core::extensions::secrets::strip_secret_ref(&secret_ref).unwrap();
-    secrets.set(key, "ghp_super_secret_token_12345").unwrap();
+    secrets
+        .set(key, "ghp_super_secret_token_12345")
+        .await
+        .unwrap();
 
     let mut inputs = BTreeMap::new();
     inputs.insert("api_token".into(), secret_ref.clone());
@@ -555,7 +558,7 @@ TEST_TOKEN = "{input:token}"
     let secret_ref =
         wave_core::extensions::secrets::secret_ref_for("default", "mock-github", "token").unwrap();
     let key = wave_core::extensions::secrets::strip_secret_ref(&secret_ref).unwrap();
-    secrets.set(key, "ok-secret-1234").unwrap();
+    secrets.set(key, "ok-secret-1234").await.unwrap();
 
     let mut inputs = BTreeMap::new();
     inputs.insert("token".into(), secret_ref.clone());
@@ -597,7 +600,7 @@ TEST_TOKEN = "{input:token}"
     assert_eq!(ok_probe.servers[0].tools.len(), 2);
     assert_eq!(ok_probe.servers[0].tools[0].name, "list_repos");
 
-    secrets.set(key, "fail-secret-9999").unwrap();
+    secrets.set(key, "fail-secret-9999").await.unwrap();
     let fail_probe = wave_core::extensions::mcp_probe::probe_extension(
         &store,
         "mock-github",
@@ -662,7 +665,9 @@ registration = "dynamic"
 
     let secrets = wave_core::extensions::secrets::SecretStore::memory();
     let initial =
-        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets).unwrap();
+        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets)
+            .await
+            .unwrap();
     assert_eq!(initial.status, "disconnected");
 
     let stored = wave_core::extensions::oauth::StoredToken {
@@ -679,10 +684,13 @@ registration = "dynamic"
     let key = wave_core::extensions::oauth::token_key("default", "linear-test", "linear");
     secrets
         .set(&key, &serde_json::to_string(&stored).unwrap())
+        .await
         .unwrap();
 
     let connected =
-        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets).unwrap();
+        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets)
+            .await
+            .unwrap();
     assert_eq!(connected.status, "connected");
     assert_eq!(connected.client_id.as_deref(), Some("client-123"));
     assert!(connected.refreshable);
@@ -710,8 +718,64 @@ registration = "dynamic"
         "token [REDACTED]"
     );
 
-    wave_core::extensions::oauth::disconnect("default", "linear-test", "linear", &secrets).unwrap();
-    let after =
-        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets).unwrap();
+    wave_core::extensions::oauth::disconnect("default", "linear-test", "linear", &secrets)
+        .await
+        .unwrap();
+    let after = wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets)
+        .await
+        .unwrap();
     assert_eq!(after.status, "disconnected");
+}
+
+#[tokio::test]
+async fn failed_reference_lookup_never_prunes_installed_packages() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).await.unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    create_wave_extension(pkg.path(), "kept", "1.0.0", "skills/guide");
+    let request = |source: &Path| InstallRequest {
+        source: source.to_string_lossy().into_owned(),
+        tier: Tier::Official,
+        origin_source: "local".into(),
+        origin_entry: "kept".into(),
+        expected_digest: None,
+        confirm_review_digest: None,
+        allow_unverified: false,
+        profile_id: "default".into(),
+        enabled: true,
+        inputs: BTreeMap::new(),
+    };
+    let installed = install(root.path(), &store, &Trust::default(), &request(pkg.path()))
+        .await
+        .unwrap();
+    let package = Path::new(&installed.extension.root_path).to_owned();
+    assert!(package.is_dir());
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join(".waveos/state.db")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE extensions RENAME TO extensions_hidden")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::write(broken.path().join("README.md"), "not an extension").unwrap();
+    let error = install(
+        root.path(),
+        &store,
+        &Trust::default(),
+        &request(broken.path()),
+    )
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        error.contains("Removing unused extension packages failed")
+            || error.contains("no such table"),
+        "{error}"
+    );
+    assert!(package.is_dir(), "installed package was pruned: {error}");
+    pool.close().await;
 }

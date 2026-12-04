@@ -1,10 +1,16 @@
 use super::{manifest::McpAuth, secrets::SecretStore};
-use crate::{Error, Result, config::validate_endpoint};
+use crate::{
+    Error, Result,
+    config::validate_endpoint,
+    net::{Redirects, read_json},
+    security::{base64url_encode, random_token},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_OAUTH_RESPONSE_BYTES: usize = 1024 * 1024;
 const EXPIRY_LEEWAY_SECS: i64 = 60;
 pub const LOGIN_TTL_SECS: i64 = 600;
 
@@ -106,14 +112,14 @@ pub fn token_key(profile_id: &str, extension: &str, server: &str) -> String {
     format!("oauth/{scope}/{extension}/{server}")
 }
 
-pub fn load_token(
+pub async fn load_token(
     profile_id: &str,
     extension: &str,
     server: &str,
     secrets: &SecretStore,
 ) -> Result<Option<StoredToken>> {
     let key = token_key(profile_id, extension, server);
-    let Some(raw) = secrets.get(&key)? else {
+    let Some(raw) = secrets.get(&key).await? else {
         return Ok(None);
     };
     let token: StoredToken = serde_json::from_str(&raw)
@@ -121,7 +127,7 @@ pub fn load_token(
     Ok(Some(token))
 }
 
-fn save_token(
+async fn save_token(
     profile_id: &str,
     extension: &str,
     server: &str,
@@ -130,26 +136,26 @@ fn save_token(
 ) -> Result<()> {
     let key = token_key(profile_id, extension, server);
     let json = serde_json::to_string(token)?;
-    secrets.set(&key, &json)
+    secrets.set(&key, &json).await
 }
 
-pub fn disconnect(
+pub async fn disconnect(
     profile_id: &str,
     extension: &str,
     server: &str,
     secrets: &SecretStore,
 ) -> Result<()> {
     let key = token_key(profile_id, extension, server);
-    secrets.delete(&key)
+    secrets.delete(&key).await
 }
 
-pub fn status(
+pub async fn status(
     profile_id: &str,
     extension: &str,
     server: &str,
     secrets: &SecretStore,
 ) -> Result<OAuthStatus> {
-    let Some(token) = load_token(profile_id, extension, server, secrets)? else {
+    let Some(token) = load_token(profile_id, extension, server, secrets).await? else {
         return Ok(OAuthStatus {
             server: server.to_owned(),
             status: "disconnected".into(),
@@ -178,7 +184,7 @@ pub async fn ensure_access_token(
     server: &str,
     secrets: &SecretStore,
 ) -> Result<Option<String>> {
-    let Some(token) = load_token(profile_id, extension, server, secrets)? else {
+    let Some(token) = load_token(profile_id, extension, server, secrets).await? else {
         return Ok(None);
     };
     let expired = token
@@ -193,7 +199,7 @@ pub async fn ensure_access_token(
         )));
     };
     let refreshed = perform_refresh(&token, refresh).await?;
-    save_token(profile_id, extension, server, &refreshed, secrets)?;
+    save_token(profile_id, extension, server, &refreshed, secrets).await?;
     Ok(Some(refreshed.access_token))
 }
 
@@ -300,8 +306,7 @@ pub async fn complete_login(
             response.status().as_u16()
         )));
     }
-    let parsed: TokenEndpointResponse = response
-        .json()
+    let parsed: TokenEndpointResponse = read_json(response, MAX_OAUTH_RESPONSE_BYTES)
         .await
         .map_err(|error| Error::Invalid(format!("Invalid OAuth token response: {error}")))?;
     let scopes = parsed
@@ -326,13 +331,15 @@ pub async fn complete_login(
         &pending.server,
         &stored,
         secrets,
-    )?;
+    )
+    .await?;
     status(
         &pending.profile_id,
         &pending.extension,
         &pending.server,
         secrets,
     )
+    .await
 }
 
 async fn perform_refresh(previous: &StoredToken, refresh_token: &str) -> Result<StoredToken> {
@@ -360,8 +367,7 @@ async fn perform_refresh(previous: &StoredToken, refresh_token: &str) -> Result<
             response.status().as_u16()
         )));
     }
-    let parsed: TokenEndpointResponse = response
-        .json()
+    let parsed: TokenEndpointResponse = read_json(response, MAX_OAUTH_RESPONSE_BYTES)
         .await
         .map_err(|error| Error::Invalid(format!("Invalid OAuth refresh response: {error}")))?;
     let scopes = parsed
@@ -426,7 +432,8 @@ async fn discover(
             .send()
             .await
             && response.status().is_success()
-            && let Ok(meta) = response.json::<AuthServerMetadata>().await
+            && let Ok(meta) =
+                read_json::<AuthServerMetadata>(response, MAX_OAUTH_RESPONSE_BYTES).await
         {
             return Ok((meta, scopes));
         }
@@ -457,7 +464,8 @@ async fn fetch_protected_resource(
             .send()
             .await
             && response.status().is_success()
-            && let Ok(meta) = response.json::<ProtectedResourceMetadata>().await
+            && let Ok(meta) =
+                read_json::<ProtectedResourceMetadata>(response, MAX_OAUTH_RESPONSE_BYTES).await
         {
             return Some(meta);
         }
@@ -489,8 +497,7 @@ async fn register_client(
             response.status().as_u16()
         )));
     }
-    response
-        .json::<DynamicRegistrationResponse>()
+    read_json::<DynamicRegistrationResponse>(response, MAX_OAUTH_RESPONSE_BYTES)
         .await
         .map_err(|error| Error::Invalid(format!("Invalid OAuth registration response: {error}")))
 }
@@ -502,60 +509,10 @@ fn origin_of(url: &str) -> String {
 }
 
 fn http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(OAUTH_HTTP_TIMEOUT)
-        .build()
-        .map_err(|error| Error::Invalid(format!("HTTP client error: {error}")))
-}
-
-fn random_token() -> Result<String> {
-    let mut bytes = [0u8; 32];
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut file = std::fs::File::open("/dev/urandom")?;
-        file.read_exact(&mut bytes)?;
-    }
-    #[cfg(not(unix))]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let mut hasher = Sha256::new();
-        hasher.update(now_secs().to_le_bytes());
-        hasher.update(std::process::id().to_le_bytes());
-        hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-        bytes.copy_from_slice(&hasher.finalize());
-    }
-    Ok(base64url_encode(&bytes))
+    crate::net::http_client(OAUTH_HTTP_TIMEOUT, Redirects::SameOrigin)
 }
 
 pub fn pkce_s256(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
     base64url_encode(&digest)
-}
-
-fn base64url_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
-    let mut i = 0;
-    while i + 3 <= input.len() {
-        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(TABLE[(n & 0x3f) as usize] as char);
-        i += 3;
-    }
-    let rem = input.len() - i;
-    if rem == 1 {
-        let n = (input[i] as u32) << 16;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-    } else if rem == 2 {
-        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-    }
-    out
 }

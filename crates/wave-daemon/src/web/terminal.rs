@@ -13,6 +13,7 @@ struct Busy(Shared);
 impl Drop for Busy {
     fn drop(&mut self) {
         self.0.terminal_active.store(false, Ordering::Release);
+        self.0.notify_change();
     }
 }
 
@@ -35,21 +36,16 @@ pub(super) async fn execute(
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return Err(anyhow::anyhow!("Já existe um comando em execução").into());
+        return Err(super::conflict("Já existe um comando em execução").into());
     }
     let _busy = Busy(app.clone());
+    app.notify_change();
     let _ = app.terminal_cancel.notified().now_or_never();
     let root = files::workspace(&app, input.task.as_deref()).await?;
     let _lock = files::writer_lock(&app, input.task.as_deref()).await?;
-    if app
-        .store
-        .list()
-        .await?
-        .iter()
-        .any(|task| task.state.active())
-    {
-        return Err(anyhow::anyhow!(
-            "Aguarde ou pare os agentes antes de executar comandos manuais"
+    if app.store.any_active().await? {
+        return Err(super::conflict(
+            "Aguarde ou pare os agentes antes de executar comandos manuais",
         )
         .into());
     }

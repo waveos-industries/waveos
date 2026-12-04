@@ -15,6 +15,7 @@ use wave_acp::McpServer;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_LINE_BYTES: usize = 2_000_000;
 const MAX_STDERR_BYTES: usize = 1024;
+const MAX_MCP_HTTP_RESPONSE_BYTES: usize = 2_000_000;
 const SAFE_ENV_KEYS: [&str; 8] = [
     "PATH",
     "HOME",
@@ -295,10 +296,7 @@ async fn run_http_handshake(
     headers: &[(String, String)],
     timeout: Duration,
 ) -> Result<(Option<String>, Option<String>, Vec<McpToolInfo>)> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|error| Error::Invalid(format!("HTTP client error: {error}")))?;
+    let client = crate::net::http_client(timeout, crate::net::Redirects::SameOrigin)?;
     let init_payload = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -317,14 +315,14 @@ async fn run_http_handshake(
     let init = unwrap_jsonrpc_result(&init_value)?;
     let (protocol_version, server_name) = extract_init_info(&init);
 
-    let _ = post_mcp_http(
+    notify_mcp_http(
         &client,
         url,
         headers,
         session_id.as_deref(),
         &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
     )
-    .await;
+    .await?;
 
     let (list_value, _) = post_mcp_http(
         &client,
@@ -337,6 +335,39 @@ async fn run_http_handshake(
     let list = unwrap_jsonrpc_result(&list_value)?;
     let tools = extract_tools(&list);
     Ok((protocol_version, server_name, tools))
+}
+
+async fn notify_mcp_http(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    session_id: Option<&str>,
+    body: &Value,
+) -> Result<()> {
+    let mut req = client
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .json(body);
+    if let Some(session) = session_id {
+        req = req.header("Mcp-Session-Id", session);
+    }
+    for (key, value) in headers {
+        req = req.header(key, value);
+    }
+    let response = req
+        .send()
+        .await
+        .map_err(|error| Error::Invalid(format!("MCP HTTP notification failed: {error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Error::Invalid(format!(
+            "MCP server rejected the initialized notification with HTTP {}",
+            status.as_u16()
+        )));
+    }
+    crate::net::read_limited(response, MAX_MCP_HTTP_RESPONSE_BYTES).await?;
+    Ok(())
 }
 
 async fn post_mcp_http(
@@ -367,10 +398,10 @@ async fn post_mcp_http(
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let text = response
-        .text()
+    let bytes = crate::net::read_limited(response, MAX_MCP_HTTP_RESPONSE_BYTES)
         .await
         .map_err(|error| Error::Invalid(format!("Failed reading MCP HTTP response: {error}")))?;
+    let text = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         return Err(Error::Invalid(format!(
             "MCP server returned HTTP {}",

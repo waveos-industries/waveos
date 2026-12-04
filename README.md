@@ -37,7 +37,7 @@ cargo build --workspace --release --locked
 ./target/release/wave ui --open
 ```
 
-Open `http://127.0.0.1:4321`. The UI provides:
+Open the address printed by `wave ui` (`http://127.0.0.1:4321/?auth=...`). Each launch generates a random access key, stored in `.waveos/web.token` with mode `0600`; the first visit exchanges it for an `HttpOnly` session cookie and removes it from the address bar. Requests without that session are rejected. The UI provides:
 
 - Dock, persisted tabs, split panes, command/task palette, and light/dark themes
 - Overview, Kanban/list sessions, agent conversation & activity timeline

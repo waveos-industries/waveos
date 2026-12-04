@@ -4,7 +4,7 @@ use super::{
     registry::{ExtensionRecord, InputValue},
     secrets::{SecretStore, strip_secret_ref},
 };
-use crate::{Error, Result, provider, store::Store};
+use crate::{Error, Result, redaction::Redactor, store::Store};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -31,16 +31,9 @@ pub struct ResolvedProfile {
 
 impl ResolvedProfile {
     pub fn redact_text(&self, text: &str) -> String {
-        let mut output = text.to_owned();
-        for env_name in &self.secret_envs {
-            output = provider::redact(&output, env_name);
-        }
-        for secret in &self.secret_values {
-            if secret.len() >= 4 {
-                output = output.replace(secret, "[REDACTED]");
-            }
-        }
-        output
+        let mut redactor = Redactor::from_env(self.secret_envs.iter().map(String::as_str));
+        redactor.extend(self.secret_values.iter().cloned());
+        redactor.redact(text)
     }
 
     pub fn skills_prompt(&self) -> String {
@@ -128,6 +121,12 @@ async fn resolve_extension(
         ))
     })?;
     let root_text = root.to_string_lossy().into_owned();
+    let mut stored = BTreeMap::new();
+    for input in input_map.values() {
+        if let Some(key) = strip_secret_ref(&input.value) {
+            stored.insert(key.to_owned(), secrets.get(key).await?);
+        }
+    }
 
     for skill in &record.manifest.skills {
         let dir = confined(&root, &skill.path)?;
@@ -153,7 +152,7 @@ async fn resolve_extension(
                 lookup_input(
                     record,
                     input_map,
-                    secrets,
+                    &stored,
                     id,
                     &mut acc.seen_envs,
                     &mut acc.seen_values,
@@ -216,7 +215,7 @@ async fn resolve_extension(
 fn lookup_input(
     record: &ExtensionRecord,
     input_map: &BTreeMap<&str, &InputValue>,
-    secrets: &SecretStore,
+    stored: &BTreeMap<String, Option<String>>,
     id: &str,
     seen_envs: &mut BTreeSet<String>,
     seen_values: &mut BTreeSet<String>,
@@ -241,7 +240,7 @@ fn lookup_input(
                 return Ok(String::new());
             };
             if let Some(key) = strip_secret_ref(bound) {
-                return match secrets.get(key)? {
+                return match stored.get(key).cloned().flatten() {
                     Some(value) => {
                         seen_values.insert(value.clone());
                         Ok(value)
