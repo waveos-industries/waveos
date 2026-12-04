@@ -1,0 +1,12 @@
+name = "linear"
+version = "1.0.0"
+description = "Work with Linear issues, projects, and team knowledge through its hosted MCP server."
+
+[[mcp_servers]]
+name = "linear"
+transport = "http"
+url = "https://mcp.linear.app/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

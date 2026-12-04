@@ -10,10 +10,12 @@ use crate::{
 use sqlx::{Row, sqlite::SqliteRow};
 use std::{
     collections::BTreeMap,
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const RESERVED_NAMES: [&str; 2] = ["compozy", "compozy-catalog"];
+const DEFAULT_LOCAL_CATALOG: &str = "waveos-catalog";
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -55,6 +57,26 @@ fn entry_from_row(row: &SqliteRow) -> Result<CatalogEntry> {
 }
 
 impl Store {
+    pub async fn ensure_local_catalog(&self, root: &Path) -> Result<()> {
+        let catalog_dir = root.join("catalog");
+        if !catalog_dir.join("v3/extensions.json").is_file() {
+            return Ok(());
+        }
+        let location = catalog_dir.to_string_lossy().into_owned();
+        if self
+            .marketplace_source(DEFAULT_LOCAL_CATALOG)
+            .await
+            .is_err()
+        {
+            self.add_marketplace_source(DEFAULT_LOCAL_CATALOG, SourceKind::Feed, &location, true)
+                .await?;
+        }
+        let _ = self
+            .refresh_marketplace_source(DEFAULT_LOCAL_CATALOG)
+            .await?;
+        Ok(())
+    }
+
     pub async fn marketplace_sources(&self) -> Result<Vec<MarketplaceSource>> {
         sqlx::query(
             "SELECT s.name, s.kind, s.location, s.enabled, s.created_at, COALESCE(st.fetched_at, 0) AS fetched_at, COALESCE(st.stale, 0) AS stale, COALESCE(st.last_error, '') AS last_error, COALESCE(st.error_class, '') AS error_class, COALESCE(st.document_digest, '') AS document_digest, COALESCE(st.entries, 0) AS entries, COALESCE(st.generation, 0) AS generation FROM marketplace_sources s LEFT JOIN marketplace_catalog_state st ON st.source = s.name ORDER BY CASE s.kind WHEN 'feed' THEN 0 WHEN 'preset' THEN 1 ELSE 2 END, s.name",

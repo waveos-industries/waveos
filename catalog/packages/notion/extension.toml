@@ -1,0 +1,12 @@
+name = "notion"
+version = "1.0.0"
+description = "Search and manage Notion workspace content through Notion's hosted MCP server."
+
+[[mcp_servers]]
+name = "notion"
+transport = "http"
+url = "https://mcp.notion.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

@@ -1,0 +1,27 @@
+name = "github"
+version = "1.8.0"
+description = "Inspect GitHub repositories, issues, pull requests, and releases with GitHub's official MCP server."
+
+[[inputs]]
+id = "github_personal_access_token"
+label = "GitHub personal access token"
+type = "secret"
+required = true
+default_env = "GITHUB_PERSONAL_ACCESS_TOKEN"
+
+[[mcp_servers]]
+name = "github"
+transport = "stdio"
+command = [
+  "docker",
+  "run",
+  "-i",
+  "--rm",
+  "--env",
+  "GITHUB_PERSONAL_ACCESS_TOKEN",
+  "ghcr.io/github/github-mcp-server@sha256:d5a18c04b92714c309eb46a2305087e91a4dbd80420f6e462656699f95093520",
+  "--read-only",
+]
+
+[mcp_servers.env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "{input:github_personal_access_token}"

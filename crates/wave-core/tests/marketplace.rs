@@ -174,3 +174,86 @@ async fn v3_and_plugin_sources_paginate_search_and_preserve_cache_when_unavailab
         .unwrap();
     assert_eq!(store.marketplace_sources().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn seeds_local_catalog_and_previews_github_package() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let target_catalog = dir.path().join("catalog");
+    let target_v3 = target_catalog.join("v3");
+    std::fs::create_dir_all(&target_v3).unwrap();
+    std::fs::copy(
+        repo_root.join("catalog/v3/extensions.json"),
+        target_v3.join("extensions.json"),
+    )
+    .unwrap();
+    for pkg in ["github", "linear", "notion"] {
+        let target_pkg = target_catalog.join("packages").join(pkg);
+        std::fs::create_dir_all(&target_pkg).unwrap();
+        std::fs::copy(
+            repo_root
+                .join("catalog/packages")
+                .join(pkg)
+                .join("extension.toml"),
+            target_pkg.join("extension.toml"),
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(dir.path()).await.unwrap();
+    let sources = store.marketplace_sources().await.unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].name, "waveos-catalog");
+    assert_eq!(sources[0].kind, SourceKind::Feed);
+    assert_eq!(sources[0].entries, 3);
+
+    let entry = store
+        .marketplace_entry("waveos-catalog", "github")
+        .await
+        .unwrap();
+    let artifact = entry.payload["artifact_url"].as_str().unwrap();
+    let preview = wave_core::extensions::lifecycle::preview_install(
+        dir.path(),
+        &wave_core::extensions::lifecycle::PreviewRequest {
+            source: artifact.to_owned(),
+            tier: entry.tier,
+            expected_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.manifest.name, "github");
+    assert_eq!(preview.manifest.mcp_servers.len(), 1);
+    assert_eq!(preview.manifest.inputs.len(), 1);
+    assert_eq!(
+        preview.manifest.inputs[0].default_env.as_deref(),
+        Some("GITHUB_PERSONAL_ACCESS_TOKEN")
+    );
+
+    let linear = store
+        .marketplace_entry("waveos-catalog", "linear")
+        .await
+        .unwrap();
+    let linear_artifact = linear.payload["artifact_url"].as_str().unwrap();
+    let linear_preview = wave_core::extensions::lifecycle::preview_install(
+        dir.path(),
+        &wave_core::extensions::lifecycle::PreviewRequest {
+            source: linear_artifact.to_owned(),
+            tier: linear.tier,
+            expected_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(linear_preview.manifest.name, "linear");
+    let auth = linear_preview.manifest.mcp_servers[0]
+        .auth
+        .as_ref()
+        .unwrap();
+    assert_eq!(auth.method, "oauth");
+    assert_eq!(auth.registration, "dynamic");
+}

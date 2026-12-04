@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "generated_at": "2026-12-04T00:00:00Z",
+  "entries": [
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": true
+      },
+      "entry_id": "github",
+      "name": "GitHub",
+      "description": "Inspect GitHub repositories, issues, pull requests, and releases with GitHub's official MCP server.",
+      "version": "1.8.0",
+      "artifact_url": "packages/github",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "github_personal_access_token",
+          "label": "GitHub personal access token",
+          "type": "secret",
+          "required": true,
+          "default_env": "GITHUB_PERSONAL_ACCESS_TOKEN"
+        }
+      ]
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": true
+      },
+      "entry_id": "linear",
+      "name": "Linear",
+      "description": "Work with Linear issues, projects, and team knowledge through its hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/linear",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": true
+      },
+      "entry_id": "notion",
+      "name": "Notion",
+      "description": "Search and manage Notion workspace content through Notion's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/notion",
+      "tier": "official",
+      "format": "wave"
+    }
+  ]
+}

@@ -27,7 +27,9 @@ impl Store {
             .connect_with(options)
             .await?;
         crate::migrations::apply(&pool).await?;
-        Ok(Self { pool })
+        let store = Self { pool };
+        store.ensure_local_catalog(root).await?;
+        Ok(store)
     }
 
     pub(crate) fn pool(&self) -> &SqlitePool {
