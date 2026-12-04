@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, CircleDollarSign, Download, FileJson, Save, ShieldCheck, SlidersHorizontal, Sparkles, Timer, Zap } from 'lucide-react';
+import { Check, CircleDollarSign, Download, FileJson, Plus, RefreshCw, Save, ShieldCheck, SlidersHorizontal, Sparkles, Store, Trash2, Users } from 'lucide-react';
 import { api } from './api';
 import { AsyncForm, Button, Dialog, ErrorBox, Field, PageHead } from './components';
 import { usd } from './model';
@@ -7,10 +7,105 @@ import type { Snapshot, Task } from './types';
 
 export function Settings({ data }: { data: Snapshot }) {
   const [saved, setSaved] = useState(false);
-  return <div className="page-content settings-page"><PageHead title="Configurações" eyebrow="WaveOS" />{saved && <div className="success-inline" role="status"><Check size={16} />Configurações salvas</div>}<AsyncForm label="Salvar configurações" icon={Save} submit={async form => {
-    const config = { ...data.config, workspace: { default_mode: String(form.get('mode')) }, policy: { ...data.config.policy, strict_budget: form.get('strict') === 'on', require_red: form.get('red') === 'on', max_attempts: Number(form.get('attempts')), timeout_secs: Number(form.get('timeout')), context_bytes: Number(form.get('context')), output_bytes: Number(form.get('output')), cost_ceiling_micros: Math.round(Number(form.get('budget')) * 1_000_000), token_budget: Number(form.get('tokens')) } };
+  const [sectionError, setSectionError] = useState<string | null>(null);
+  return <div className="page-content settings-page"><PageHead title="Configurações" eyebrow="WaveOS" />{saved && <div className="success-inline" role="status"><Check size={16} />Configurações salvas</div>}<ErrorBox message={sectionError} /><AsyncForm label="Salvar configurações" icon={Save} submit={async form => {
+    const config = { ...data.config, workspace: { default_mode: String(form.get('mode')) }, policy: { ...data.config.policy, strict_budget: form.get('strict') === 'on', require_red: form.get('red') === 'on', max_attempts: Number(form.get('attempts')), timeout_secs: Number(form.get('timeout')), context_bytes: Number(form.get('context')), output_bytes: Number(form.get('output')), cost_ceiling_micros: Math.round(Number(form.get('budget')) * 1_000_000), token_budget: Number(form.get('tokens')) }, trust: { allow_unverified: form.get('allow_unverified') === 'on' } };
     await api('config', 'PUT', config); setSaved(true);
-  }}><section className="settings-section"><h2><ShieldCheck size={17} />Políticas de execução</h2><label className="setting-switch"><span><strong>Orçamento estrito</strong><small>Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados neste modo.</small></span><input type="checkbox" name="strict" role="switch" defaultChecked={data.config.policy.strict_budget} /></label><label className="setting-switch"><span><strong>Verificação inicial deve falhar</strong><small>Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.</small></span><input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} /></label><div className="form-grid"><Field label="Tentativas por ciclo"><input name="attempts" type="number" min="1" max="100" defaultValue={data.config.policy.max_attempts} required /></Field><Field label="Timeout (segundos)"><input name="timeout" type="number" min="1" max="86400" defaultValue={data.config.policy.timeout_secs} required /></Field></div></section><section className="settings-section"><h2><CircleDollarSign size={17} />Padrões de orçamento</h2><div className="form-grid"><Field label="Orçamento por tarefa (USD)"><input name="budget" type="number" min="0" step="0.01" defaultValue={data.config.policy.cost_ceiling_micros / 1_000_000} required /></Field><Field label="Tokens por tarefa"><input name="tokens" type="number" min="1" defaultValue={data.config.policy.token_budget} required /></Field></div></section><section className="settings-section"><h2><SlidersHorizontal size={17} />Workspace e contexto</h2><Field label="Modo de workspace"><select name="mode" defaultValue={data.config.workspace.default_mode}><option value="branch">Branch atual · um escritor por vez</option><option value="worktree">Worktree isolada por tarefa</option></select></Field><div className="form-grid"><Field label="Contexto máximo (bytes)"><input name="context" type="number" min="1000" defaultValue={data.config.policy.context_bytes} required /></Field><Field label="Output registrado (bytes)"><input name="output" type="number" min="100" defaultValue={data.config.policy.output_bytes} required /></Field></div></section><section className="settings-section"><h2>Sobre este projeto</h2><dl className="about-list"><dt>Diretório</dt><dd className="mono">{data.project.path}</dd><dt>Persistência</dt><dd>SQLite local</dd><dt>Versão</dt><dd>{data.version}</dd></dl></section></AsyncForm></div>;
+  }}><section className="settings-section"><h2><ShieldCheck size={17} />Políticas de execução</h2><label className="setting-switch"><span><strong>Orçamento estrito</strong><small>Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados neste modo.</small></span><input type="checkbox" name="strict" role="switch" defaultChecked={data.config.policy.strict_budget} /></label><label className="setting-switch"><span><strong>Verificação inicial deve falhar</strong><small>Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.</small></span><input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} /></label><label className="setting-switch"><span><strong>Permitir extensões não verificadas</strong><small>Habilita a instalação de pacotes unverified quando confirmados explicitamente na tela de instalação.</small></span><input type="checkbox" name="allow_unverified" role="switch" defaultChecked={Boolean(data.config.trust?.allow_unverified)} /></label><div className="form-grid"><Field label="Tentativas por ciclo"><input name="attempts" type="number" min="1" max="100" defaultValue={data.config.policy.max_attempts} required /></Field><Field label="Timeout (segundos)"><input name="timeout" type="number" min="1" max="86400" defaultValue={data.config.policy.timeout_secs} required /></Field></div></section><section className="settings-section"><h2><CircleDollarSign size={17} />Padrões de orçamento</h2><div className="form-grid"><Field label="Orçamento por tarefa (USD)"><input name="budget" type="number" min="0" step="0.01" defaultValue={data.config.policy.cost_ceiling_micros / 1_000_000} required /></Field><Field label="Tokens por tarefa"><input name="tokens" type="number" min="1" defaultValue={data.config.policy.token_budget} required /></Field></div></section><section className="settings-section"><h2><SlidersHorizontal size={17} />Workspace e contexto</h2><Field label="Modo de workspace"><select name="mode" defaultValue={data.config.workspace.default_mode}><option value="branch">Branch atual · um escritor por vez</option><option value="worktree">Worktree isolada por tarefa</option></select></Field><div className="form-grid"><Field label="Contexto máximo (bytes)"><input name="context" type="number" min="1000" defaultValue={data.config.policy.context_bytes} required /></Field><Field label="Output registrado (bytes)"><input name="output" type="number" min="100" defaultValue={data.config.policy.output_bytes} required /></Field></div></section><section className="settings-section"><h2>Sobre este projeto</h2><dl className="about-list"><dt>Diretório</dt><dd className="mono">{data.project.path}</dd><dt>Persistência</dt><dd>SQLite local</dd><dt>Versão</dt><dd>{data.version}</dd></dl></section></AsyncForm><ProfilesSection data={data} onError={setSectionError} /><MarketplaceSourcesSection data={data} onError={setSectionError} /></div>;
+}
+
+function ProfilesSection({ data, onError }: { data: Snapshot; onError: (message: string | null) => void }) {
+  return (
+    <section className="settings-section">
+      <h2><Users size={17} />Perfis</h2>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Ações</th></tr></thead>
+          <tbody>
+            {data.profiles.map(profile => (
+              <tr key={profile.id}>
+                <td className="mono">{profile.id}</td>
+                <td>{profile.name}</td>
+                <td>{profile.active ? 'Ativo' : 'Inativo'}</td>
+                <td>
+                  <div className="inline-actions">
+                    {!profile.active && (
+                      <Button onClick={async () => { onError(null); try { await api(`profiles/${encodeURIComponent(profile.id)}/activate`, 'POST'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao ativar perfil'); } }}>
+                        Ativar
+                      </Button>
+                    )}
+                    {profile.id !== 'default' && !profile.active && (
+                      <Button icon={Trash2} onClick={async () => { onError(null); try { await api(`profiles/${encodeURIComponent(profile.id)}`, 'DELETE'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao excluir perfil'); } }}>
+                        Excluir
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <AsyncForm label="Criar perfil" icon={Plus} submit={async form => {
+        onError(null);
+        await api('profiles', 'POST', { id: String(form.get('profile_id')).trim(), name: String(form.get('profile_name')).trim() });
+      }}>
+        <div className="form-grid">
+          <Field label="ID do perfil"><input name="profile_id" required className="mono" placeholder="work" /></Field>
+          <Field label="Nome"><input name="profile_name" required placeholder="Trabalho" /></Field>
+        </div>
+      </AsyncForm>
+    </section>
+  );
+}
+
+function MarketplaceSourcesSection({ data, onError }: { data: Snapshot; onError: (message: string | null) => void }) {
+  return (
+    <section className="settings-section">
+      <h2><Store size={17} />Fontes do Marketplace</h2>
+      <div className="table-scroll">
+        <table>
+          <thead><tr><th>Fonte</th><th>Tipo</th><th>Localização</th><th>Estado</th><th>Ações</th></tr></thead>
+          <tbody>
+            {data.marketplace_sources.map(src => (
+              <tr key={src.name}>
+                <td className="mono">{src.name}</td>
+                <td className="mono">{src.kind}</td>
+                <td className="mono">{src.location}</td>
+                <td>{src.entries} itens{src.stale ? ` · stale (${src.error_class || 'erro'})` : ''}</td>
+                <td>
+                  <div className="inline-actions">
+                    <Button icon={RefreshCw} onClick={async () => { onError(null); try { await api(`marketplace/sources/${encodeURIComponent(src.name)}/refresh`, 'POST'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao atualizar fonte'); } }}>
+                      Atualizar
+                    </Button>
+                    {src.kind !== 'feed' && (
+                      <Button onClick={async () => { onError(null); try { await api(`marketplace/sources/${encodeURIComponent(src.name)}`, 'PATCH', { enabled: !src.enabled }); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao alternar fonte'); } }}>
+                        {src.enabled ? 'Desativar' : 'Ativar'}
+                      </Button>
+                    )}
+                    {src.kind === 'custom' && (
+                      <Button icon={Trash2} onClick={async () => { onError(null); try { await api(`marketplace/sources/${encodeURIComponent(src.name)}`, 'DELETE'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao remover fonte'); } }}>
+                        Remover
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <AsyncForm label="Adicionar fonte" icon={Plus} submit={async form => {
+        onError(null);
+        await api('marketplace/sources', 'POST', { name: String(form.get('source_name')).trim(), location: String(form.get('source_location')).trim(), kind: 'custom', enabled: true });
+      }}>
+        <div className="form-grid">
+          <Field label="Nome da fonte"><input name="source_name" required className="mono" placeholder="team-catalog" /></Field>
+          <Field label="URL v3, github:owner/repo ou file:///..."><input name="source_location" required className="mono" placeholder="github:org/plugins" /></Field>
+        </div>
+      </AsyncForm>
+    </section>
+  );
 }
 
 export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => void }) {
