@@ -23,7 +23,8 @@ pub(super) async fn execute(
     if input.command.trim().is_empty() || input.command.len() > 16_000 {
         return Err(anyhow::anyhow!("Informe um comando de até 16 KB").into());
     }
-    if provider::redact(&input.command, "WAVE_API_KEY") != input.command {
+    let redactor = app.redactor().await?;
+    if redactor.redact(&input.command) != input.command {
         return Err(anyhow::anyhow!(
             "O comando contém um segredo configurado; use a variável de ambiente"
         )
@@ -63,12 +64,12 @@ pub(super) async fn execute(
     };
     match output {
         Ok(output) => {
-            entry["output"] = json!(provider::redact(&output.output, "WAVE_API_KEY"));
+            entry["output"] = json!(redactor.redact(&output.output));
             entry["exit_code"] = json!(output.exit_code);
             entry["state"] = json!("finished");
         }
         Err(error) => {
-            entry["output"] = json!(provider::redact(&error.to_string(), "WAVE_API_KEY"));
+            entry["output"] = json!(redactor.redact(&error.to_string()));
             entry["state"] = json!("stopped");
         }
     }

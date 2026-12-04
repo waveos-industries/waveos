@@ -136,9 +136,9 @@ pub(super) async fn detail(
         Config::load(&app.root)?.policy.context_bytes,
     )
     .map_err(|e| e.to_string());
-    Ok(Json(
-        json!({"task":task,"events":app.store.events(&id).await?,"context":context.as_ref().ok(),"context_error":context.err()}),
-    ))
+    let mut value = json!({"task":task,"events":app.store.events(&id).await?,"context":context.as_ref().ok(),"context_error":context.err()});
+    app.redactor().await?.redact_json(&mut value);
+    Ok(Json(value))
 }
 
 pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
@@ -174,6 +174,7 @@ pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
         app.store.clone(),
     );
     let id_owned = id.to_owned();
+    let redactor = app.redactor().await?;
     let state = app.clone();
     let job = tokio::spawn(async move {
         let _permit = permit;
@@ -183,7 +184,7 @@ pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
                 .record(
                     &id_owned,
                     "execution_error",
-                    &provider::redact(&error.to_string(), "WAVE_API_KEY"),
+                    &redactor.redact(&error.to_string()),
                 )
                 .await;
         }

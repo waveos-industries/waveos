@@ -103,7 +103,7 @@ pub(super) async fn read(
         return Err(anyhow::anyhow!("Selecione um arquivo de texto com até 1 MB").into());
     }
     let text = std::fs::read_to_string(&path)?;
-    let content = provider::redact(&text, "WAVE_API_KEY");
+    let content = app.redactor().await?.redact(&text);
     Ok(Json(
         json!({"path":input.path,"content":content,"redacted":content!=text}),
     ))
@@ -122,7 +122,7 @@ pub(super) async fn write(
 ) -> ApiResult<Json<Value>> {
     permitted(Path::new(&input.path))?;
     if input.content.len() > 1_000_000
-        || provider::redact(&input.content, "WAVE_API_KEY") != input.content
+        || app.redactor().await?.redact(&input.content) != input.content
     {
         return Err(
             anyhow::anyhow!("Conteúdo excede 1 MB ou contém um segredo configurado").into(),
@@ -148,6 +148,7 @@ pub(super) async fn diff(
     State(app): State<Shared>,
     Query(input): Query<Location>,
 ) -> ApiResult<Json<Value>> {
+    let redactor = app.redactor().await?;
     let root = workspace(&app, input.task.as_deref()).await?;
     let names = vec![
         "git".into(),
@@ -159,7 +160,7 @@ pub(super) async fn diff(
     let changed = run_command(&names, &root, Duration::from_secs(10), 1_000_000).await?;
     if changed.exit_code != Some(0) || changed.truncated {
         return Ok(Json(
-            json!({"diff":provider::redact(&changed.output,"WAVE_API_KEY"),"truncated":changed.truncated,"exit_code":changed.exit_code}),
+            json!({"diff":redactor.redact(&changed.output),"truncated":changed.truncated,"exit_code":changed.exit_code}),
         ));
     }
     let allowed: Vec<_> = changed
@@ -175,6 +176,6 @@ pub(super) async fn diff(
     command.extend(allowed);
     let output = run_command(&command, &root, Duration::from_secs(10), 500_000).await?;
     Ok(Json(
-        json!({"diff":provider::redact(&output.output,"WAVE_API_KEY"),"truncated":output.truncated,"exit_code":output.exit_code}),
+        json!({"diff":redactor.redact(&output.output),"truncated":output.truncated,"exit_code":output.exit_code}),
     ))
 }

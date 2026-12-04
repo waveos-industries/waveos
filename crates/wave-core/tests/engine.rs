@@ -220,3 +220,128 @@ for line in sys.stdin:
         .unwrap();
     assert_eq!(store.get("TASK-1").await.unwrap().state, State::Canceled);
 }
+
+#[tokio::test]
+async fn configured_credentials_are_redacted_in_evidence_and_agent_events() {
+    const FIXTURE: &str = "fictional-waveos-auth-value";
+    if std::env::var("WAVE_REDACTION_FIXTURE").is_err() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "configured_credentials_are_redacted_in_evidence_and_agent_events",
+                "--nocapture",
+            ])
+            .env("WAVE_REDACTION_FIXTURE", "1")
+            .env("WAVE_FIXTURE_AUTH", FIXTURE)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let dir = repo();
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("agent.py");
+    std::fs::write(&script, r#"import sys,json,os
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  for update in [{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':os.environ['WAVE_FIXTURE_AUTH']}},{'sessionUpdate':'tool_call','toolCallId':'t1','title':os.environ['WAVE_FIXTURE_AUTH'],'status':'completed'}]:
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':update}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let mut config = Config::default();
+    config.policy.strict_budget = false;
+    config.policy.require_red = false;
+    config.models.deep.api_key_env = "WAVE_FIXTURE_AUTH".into();
+    config.models.deep.command = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let store = Store::open(dir.path()).await.unwrap();
+    let mut task = Task::new("TASK-1".into(), "implement result".into(), 1000, 1000);
+    task.verify = vec![
+        "sh".into(),
+        "-c".into(),
+        "printf '%s' \"$WAVE_FIXTURE_AUTH\"".into(),
+    ];
+    store.insert(&task).await.unwrap();
+    Engine::new(dir.path().to_owned(), config, store.clone())
+        .run("TASK-1")
+        .await
+        .unwrap();
+    assert_eq!(store.get("TASK-1").await.unwrap().state, State::Done);
+    let events = store.events("TASK-1").await.unwrap();
+    for kind in ["evidence", "agent_chunk", "tool_activity", "agent_summary"] {
+        let matching: Vec<_> = events
+            .iter()
+            .filter(|event| event["kind"] == kind)
+            .collect();
+        assert!(!matching.is_empty(), "Missing {kind}");
+        let serialized = serde_json::to_string(&matching).unwrap();
+        assert!(!serialized.contains(FIXTURE), "Credential in {kind}");
+        assert!(serialized.contains("[REDACTED]"), "Unredacted {kind}");
+    }
+}
+
+#[tokio::test]
+async fn agent_activity_persistence_failure_stops_execution_for_review() {
+    for kind in ["agent_message_chunk", "tool_call", "tool_call_update"] {
+        let dir = repo();
+        let fixture = tempfile::tempdir().unwrap();
+        let script = fixture.path().join("agent.py");
+        let source = r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  update={'sessionUpdate':'UPDATE_KIND','content':{'type':'text','text':'working'},'toolCallId':'t1','title':'working','status':'completed'}
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':update}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#;
+        std::fs::write(&script, source.replace("UPDATE_KIND", kind)).unwrap();
+        let mut config = Config::default();
+        config.policy.strict_budget = false;
+        config.policy.require_red = false;
+        config.models.deep.command = vec!["python3".into(), script.to_string_lossy().into_owned()];
+        let store = Store::open(dir.path()).await.unwrap();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TRIGGER reject_activity BEFORE INSERT ON events WHEN NEW.kind IN ('agent_chunk','tool_activity') BEGIN SELECT RAISE(FAIL, 'fixture activity persistence failure'); END")
+            .execute(&pool).await.unwrap();
+        let mut task = Task::new("TASK-1".into(), "implement result".into(), 1000, 1000);
+        task.verify = vec!["true".into()];
+        store.insert(&task).await.unwrap();
+        Engine::new(dir.path().to_owned(), config, store.clone())
+            .run("TASK-1")
+            .await
+            .unwrap();
+        let task = store.get("TASK-1").await.unwrap();
+        assert_eq!(task.state, State::NeedsYou, "Failed activity: {kind}");
+        assert!(
+            task.reason
+                .unwrap()
+                .contains("fixture activity persistence failure")
+        );
+        assert!(
+            !store
+                .events("TASK-1")
+                .await
+                .unwrap()
+                .iter()
+                .any(|event| event["kind"] == "evidence")
+        );
+        pool.close().await;
+    }
+}

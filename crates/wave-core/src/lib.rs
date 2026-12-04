@@ -12,6 +12,7 @@ pub mod process;
 pub mod profile;
 pub mod project;
 pub mod provider;
+pub mod redaction;
 pub mod router;
 pub mod store;
 pub mod workspace;

@@ -5,6 +5,7 @@ use crate::{
     domain::{Evidence, State, Task},
     process::run_command,
     provider::{self, Completion},
+    redaction::Redactor,
     router::route,
     store::{Store, validate_id},
     workspace::{Lock, Workspace},
@@ -58,8 +59,9 @@ impl Engine {
         if cancel_path.exists() {
             std::fs::remove_file(&cancel_path)?;
         }
+        let mut redactor = Redactor::for_config(&self.config, &self.store).await?;
         let (result, canceled) = tokio::select! {
-            result = self.execute(id) => (result, false),
+            result = self.execute(id, &mut redactor) => (result, false),
             _ = tokio::signal::ctrl_c() => (Err(Error::Invalid("Execution interrupted by signal".into())), false),
             _ = wait_cancel(&cancel_path) => (Err(Error::Invalid("Cancellation requested".into())), true),
         };
@@ -75,7 +77,7 @@ impl Engine {
                         } else {
                             State::NeedsYou
                         },
-                        Some(provider::redact(&error.to_string(), "WAVE_API_KEY")),
+                        Some(redactor.redact(&error.to_string())),
                     )
                     .await?;
             }
@@ -83,7 +85,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn execute(&self, id: &str) -> Result<()> {
+    async fn execute(&self, id: &str, redactor: &mut Redactor) -> Result<()> {
         let mut task = self.store.get(id).await?;
         for dependency in &task.dependencies {
             if self.store.get(dependency).await?.state != State::Done {
@@ -141,7 +143,7 @@ impl Engine {
                 && event["payload"]["command"] == serde_json::json!(task.verify)
         });
         if task.require_red.unwrap_or(self.config.policy.require_red) && !has_baseline {
-            let evidence = self.verify(&task, &workspace, "before").await?;
+            let evidence = self.verify(&task, &workspace, "before", redactor).await?;
             if evidence.exit_code == Some(0) {
                 return Err(Error::Invalid("Baseline verification already passes; choose a test that detects missing behavior or explicitly disable require_red for this project".into()));
             }
@@ -160,9 +162,20 @@ impl Engine {
             task.permission_pending = None;
             self.store.save(&task).await?;
             let active_profile = self.store.active_profile_id().await?;
-            let extensions =
-                crate::extensions::resolve::resolve_for_profile(&self.store, &active_profile)
-                    .await?;
+            let secrets = crate::extensions::secrets::SecretStore::system(&self.root);
+            let extensions = crate::extensions::resolve::resolve_for_profile_with_secrets(
+                &self.store,
+                &active_profile,
+                &secrets,
+            )
+            .await?;
+            redactor.extend(extensions.secret_values.iter().cloned());
+            redactor.extend(
+                extensions
+                    .secret_envs
+                    .iter()
+                    .filter_map(|name| std::env::var(name).ok()),
+            );
             let pack = task_pack_in(
                 &self.root,
                 &workspace.path,
@@ -194,6 +207,7 @@ impl Engine {
                             timeout,
                             output_limit: self.config.policy.output_bytes,
                         },
+                        redactor,
                     )
                     .await
                 {
@@ -201,7 +215,7 @@ impl Engine {
                         self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","mcp_servers":extensions.mcp_servers.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
-                    Err(wave_acp::Error::Permission { hash, title }) => {
+                    Err(AcpStreamError::Agent(wave_acp::Error::Permission { hash, title })) => {
                         let mut current = self.store.get(id).await?;
                         current.permission_pending = Some(hash.clone());
                         self.store.save(&current).await?;
@@ -209,7 +223,10 @@ impl Engine {
                             "Tool permission required: {title}; approve exact hash {hash}"
                         )));
                     }
-                    Err(error) => return Err(Error::Invalid(error.to_string())),
+                    Err(AcpStreamError::Agent(error)) => {
+                        return Err(Error::Invalid(error.to_string()));
+                    }
+                    Err(AcpStreamError::Persistence(error)) => return Err(error),
                 }
             } else {
                 let response = provider::complete(
@@ -225,10 +242,7 @@ impl Engine {
                 provider::apply_changes(&workspace.path, &completion)?;
                 completion.summary
             };
-            let mut sanitized = provider::redact(&output, &model.api_key_env);
-            for env_name in &extensions.secret_envs {
-                sanitized = provider::redact(&sanitized, env_name);
-            }
+            let sanitized = redactor.redact(&output);
             self.store
                 .record(
                     id,
@@ -237,7 +251,7 @@ impl Engine {
                 )
                 .await?;
             self.store.transition(id, State::Verifying, None).await?;
-            let evidence = self.verify(&task, &workspace, "after").await?;
+            let evidence = self.verify(&task, &workspace, "after", redactor).await?;
             if evidence.exit_code == Some(0) {
                 self.store.transition(id, State::Done, None).await?;
                 return Ok(());
@@ -253,7 +267,13 @@ impl Engine {
         }
     }
 
-    async fn verify(&self, task: &Task, workspace: &Workspace, phase: &str) -> Result<Evidence> {
+    async fn verify(
+        &self,
+        task: &Task,
+        workspace: &Workspace,
+        phase: &str,
+        redactor: &Redactor,
+    ) -> Result<Evidence> {
         let before = workspace.fingerprint().await?;
         let output = run_command(
             &task.verify,
@@ -270,7 +290,7 @@ impl Engine {
             command: task.verify.clone(),
             cwd: workspace.path.to_string_lossy().into_owned(),
             exit_code: output.exit_code,
-            output: provider::redact(&output.output, "WAVE_API_KEY"),
+            output: redactor.redact(&output.output),
             fingerprint: after.clone(),
         };
         self.store.evidence(&evidence).await?;
@@ -296,22 +316,28 @@ impl Engine {
         &self,
         id: &str,
         request: wave_acp::Request<'_>,
-    ) -> std::result::Result<wave_acp::Response, wave_acp::Error> {
+        redactor: &Redactor,
+    ) -> std::result::Result<wave_acp::Response, AcpStreamError> {
         let (sender, mut updates) = tokio::sync::mpsc::channel(64);
         let operation = wave_acp::run_with_updates(request, sender);
         tokio::pin!(operation);
         loop {
             tokio::select! {
                 result=&mut operation=>{
-                    while let Ok(update)=updates.try_recv(){self.persist_update(id,&update).await;}
-                    return result;
+                    while let Ok(update)=updates.try_recv(){self.persist_update(id,&update,redactor).await.map_err(AcpStreamError::Persistence)?;}
+                    return result.map_err(AcpStreamError::Agent);
                 },
-                Some(update)=updates.recv()=>self.persist_update(id,&update).await,
+                Some(update)=updates.recv()=>self.persist_update(id,&update,redactor).await.map_err(AcpStreamError::Persistence)?,
             }
         }
     }
 
-    async fn persist_update(&self, id: &str, update: &serde_json::Value) {
+    async fn persist_update(
+        &self,
+        id: &str,
+        update: &serde_json::Value,
+        redactor: &Redactor,
+    ) -> Result<()> {
         let kind = update
             .get("sessionUpdate")
             .and_then(serde_json::Value::as_str)
@@ -321,26 +347,19 @@ impl Engine {
                 .pointer("/content/text")
                 .and_then(serde_json::Value::as_str)
             {
-                let text = compact(
-                    &provider::redact(text, "WAVE_API_KEY"),
-                    self.config.policy.output_bytes,
-                );
-                let _ = self.store.record(id, "agent_chunk", &text).await;
+                let text = compact(&redactor.redact(text), self.config.policy.output_bytes);
+                self.store.record(id, "agent_chunk", &text).await?;
             }
         } else if matches!(kind, "tool_call" | "tool_call_update") {
             let title = update
                 .get("title")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("Ferramenta em execução");
-            let _ = self
-                .store
-                .record(
-                    id,
-                    "tool_activity",
-                    &compact(&provider::redact(title, "WAVE_API_KEY"), 1000),
-                )
-                .await;
+            self.store
+                .record(id, "tool_activity", &compact(&redactor.redact(title), 1000))
+                .await?;
         }
+        Ok(())
     }
 
     pub async fn approve(
@@ -415,6 +434,11 @@ impl Engine {
         }
         Ok(recovered)
     }
+}
+
+enum AcpStreamError {
+    Agent(wave_acp::Error),
+    Persistence(Error),
 }
 
 async fn wait_cancel(path: &Path) {

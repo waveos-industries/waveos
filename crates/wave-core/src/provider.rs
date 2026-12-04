@@ -252,17 +252,7 @@ pub fn apply_changes(root: &Path, completion: &Completion) -> Result<()> {
 }
 
 pub fn redact(text: &str, key_env: &str) -> String {
-    let mut output = text.to_owned();
-    for (name, value) in std::env::vars() {
-        let sensitive = name == key_env
-            || ["TOKEN", "SECRET", "PASSWORD", "API_KEY"]
-                .iter()
-                .any(|word| name.to_uppercase().contains(word));
-        if sensitive && value.len() >= 4 {
-            output = output.replace(&value, "[REDACTED]");
-        }
-    }
-    output
+    crate::redaction::Redactor::from_env([key_env]).redact(text)
 }
 
 #[cfg(test)]
