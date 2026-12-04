@@ -1,8 +1,10 @@
 use super::{
     manifest::{InputKind, Transport, confined, render},
+    oauth,
     registry::{ExtensionRecord, InputValue},
+    secrets::{SecretStore, strip_secret_ref},
 };
-use crate::{Error, Result, store::Store};
+use crate::{Error, Result, provider, store::Store};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -24,9 +26,23 @@ pub struct ResolvedProfile {
     pub mcp_servers: Vec<McpServer>,
     pub skills: Vec<ResolvedSkill>,
     pub secret_envs: Vec<String>,
+    pub secret_values: Vec<String>,
 }
 
 impl ResolvedProfile {
+    pub fn redact_text(&self, text: &str) -> String {
+        let mut output = text.to_owned();
+        for env_name in &self.secret_envs {
+            output = provider::redact(&output, env_name);
+        }
+        for secret in &self.secret_values {
+            if secret.len() >= 4 {
+                output = output.replace(secret, "[REDACTED]");
+            }
+        }
+        output
+    }
+
     pub fn skills_prompt(&self) -> String {
         if self.skills.is_empty() {
             return String::new();
@@ -42,11 +58,50 @@ impl ResolvedProfile {
     }
 }
 
+#[derive(Default)]
+struct ResolveAcc {
+    seen_servers: BTreeSet<String>,
+    seen_envs: BTreeSet<String>,
+    seen_values: BTreeSet<String>,
+    out: ResolvedProfile,
+}
+
+impl ResolveAcc {
+    fn finish(mut self) -> ResolvedProfile {
+        self.out.secret_envs = self.seen_envs.into_iter().collect();
+        self.out.secret_values = self.seen_values.into_iter().collect();
+        self.out
+    }
+}
+
+pub async fn resolve_extension_for_profile(
+    store: &Store,
+    name: &str,
+    profile_id: &str,
+    secrets: &SecretStore,
+) -> Result<ResolvedProfile> {
+    let record = store.extension(name).await?;
+    let inputs = store.effective_inputs(&record.name, profile_id).await?;
+    let input_map: BTreeMap<&str, &InputValue> = inputs
+        .iter()
+        .map(|input| (input.input_id.as_str(), input))
+        .collect();
+    let mut acc = ResolveAcc::default();
+    resolve_extension(&record, profile_id, &input_map, secrets, &mut acc).await?;
+    Ok(acc.finish())
+}
+
 pub async fn resolve_for_profile(store: &Store, profile_id: &str) -> Result<ResolvedProfile> {
+    resolve_for_profile_with_secrets(store, profile_id, &SecretStore::memory()).await
+}
+
+pub async fn resolve_for_profile_with_secrets(
+    store: &Store,
+    profile_id: &str,
+    secrets: &SecretStore,
+) -> Result<ResolvedProfile> {
     let extensions = store.enabled_extensions(profile_id).await?;
-    let mut resolved = ResolvedProfile::default();
-    let mut seen_servers = BTreeSet::new();
-    let mut seen_envs = BTreeSet::new();
+    let mut acc = ResolveAcc::default();
 
     for record in &extensions {
         let inputs = store.effective_inputs(&record.name, profile_id).await?;
@@ -54,24 +109,17 @@ pub async fn resolve_for_profile(store: &Store, profile_id: &str) -> Result<Reso
             .iter()
             .map(|input| (input.input_id.as_str(), input))
             .collect();
-        resolve_extension(
-            record,
-            &input_map,
-            &mut seen_servers,
-            &mut seen_envs,
-            &mut resolved,
-        )?;
+        resolve_extension(record, profile_id, &input_map, secrets, &mut acc).await?;
     }
-    resolved.secret_envs = seen_envs.into_iter().collect();
-    Ok(resolved)
+    Ok(acc.finish())
 }
 
-fn resolve_extension(
+async fn resolve_extension(
     record: &ExtensionRecord,
+    profile_id: &str,
     input_map: &BTreeMap<&str, &InputValue>,
-    seen_servers: &mut BTreeSet<String>,
-    seen_envs: &mut BTreeSet<String>,
-    out: &mut ResolvedProfile,
+    secrets: &SecretStore,
+    acc: &mut ResolveAcc,
 ) -> Result<()> {
     let root = Path::new(&record.root_path).canonicalize().map_err(|_| {
         Error::Invalid(format!(
@@ -86,7 +134,7 @@ fn resolve_extension(
         let skill_file = dir.join("SKILL.md");
         let content = std::fs::read_to_string(&skill_file)?;
         let summary = summarize_skill(&content);
-        out.skills.push(ResolvedSkill {
+        acc.out.skills.push(ResolvedSkill {
             extension: record.name.clone(),
             name: skill.name.clone(),
             path: skill_file.to_string_lossy().into_owned(),
@@ -96,13 +144,20 @@ fn resolve_extension(
 
     for server in &record.manifest.mcp_servers {
         let runtime_name = format!("{}-{}", record.name, server.name);
-        if !seen_servers.insert(runtime_name.clone()) {
+        if !acc.seen_servers.insert(runtime_name.clone()) {
             continue;
         }
         let mut expand = |template: &str| -> Result<String> {
             let with_root = template.replace("{root}", &root_text);
             render(&with_root, &mut |id| {
-                lookup_input(record, input_map, id, seen_envs)
+                lookup_input(
+                    record,
+                    input_map,
+                    secrets,
+                    id,
+                    &mut acc.seen_envs,
+                    &mut acc.seen_values,
+                )
             })
         };
         let converted = match &server.transport {
@@ -126,18 +181,34 @@ fn resolve_extension(
                 }
             }
             Transport::Http { url, headers } => {
-                let mut resolved_headers = Vec::with_capacity(headers.len());
+                let mut resolved_headers = Vec::with_capacity(headers.len() + 1);
                 for (key, value) in headers {
                     resolved_headers.push((key.clone(), expand(value)?));
                 }
+                let resolved_url = expand(url)?;
+                let has_auth_header = resolved_headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+                if !has_auth_header
+                    && server
+                        .auth
+                        .as_ref()
+                        .is_some_and(|auth| auth.method == "oauth")
+                    && let Some(token) =
+                        oauth::ensure_access_token(profile_id, &record.name, &server.name, secrets)
+                            .await?
+                {
+                    acc.seen_values.insert(token.clone());
+                    resolved_headers.push(("Authorization".into(), format!("Bearer {token}")));
+                }
                 McpServer::Http {
                     name: runtime_name,
-                    url: expand(url)?,
+                    url: resolved_url,
                     headers: resolved_headers,
                 }
             }
         };
-        out.mcp_servers.push(converted);
+        acc.out.mcp_servers.push(converted);
     }
     Ok(())
 }
@@ -145,8 +216,10 @@ fn resolve_extension(
 fn lookup_input(
     record: &ExtensionRecord,
     input_map: &BTreeMap<&str, &InputValue>,
+    secrets: &SecretStore,
     id: &str,
     seen_envs: &mut BTreeSet<String>,
+    seen_values: &mut BTreeSet<String>,
 ) -> Result<String> {
     let spec = record
         .manifest
@@ -154,24 +227,37 @@ fn lookup_input(
         .ok_or_else(|| Error::Invalid(format!("Undeclared input reference: {id}")))?;
     match spec.kind {
         InputKind::Secret => {
-            let env_name = input_map
+            let bound = input_map
                 .get(id)
                 .map(|input| input.value.as_str())
                 .or(spec.default_env.as_deref());
-            let Some(env_name) = env_name else {
+            let Some(bound) = bound else {
                 if spec.required {
                     return Err(Error::Invalid(format!(
-                        "Extension {} requires secret environment variable for {id}",
+                        "Extension {} requires secret for {id}",
                         record.name
                     )));
                 }
                 return Ok(String::new());
             };
-            seen_envs.insert(env_name.to_owned());
-            match std::env::var(env_name) {
+            if let Some(key) = strip_secret_ref(bound) {
+                return match secrets.get(key)? {
+                    Some(value) => {
+                        seen_values.insert(value.clone());
+                        Ok(value)
+                    }
+                    None if spec.required => Err(Error::Invalid(format!(
+                        "Stored secret for extension {} ({id}) is missing",
+                        record.name
+                    ))),
+                    None => Ok(String::new()),
+                };
+            }
+            seen_envs.insert(bound.to_owned());
+            match std::env::var(bound) {
                 Ok(value) => Ok(value),
                 Err(_) if spec.required => Err(Error::Invalid(format!(
-                    "Environment variable {env_name} is not set for extension {}",
+                    "Environment variable {bound} is not set for extension {}",
                     record.name
                 ))),
                 Err(_) => Ok(String::new()),

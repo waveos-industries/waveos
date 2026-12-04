@@ -71,9 +71,22 @@ pub enum Transport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAuth {
+    pub method: String,
+    #[serde(default)]
+    pub registration: String,
+    #[serde(default)]
+    pub issuer_url: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServer {
     pub name: String,
     pub transport: Transport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<McpAuth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +175,36 @@ impl Manifest {
                 )));
             }
             self.validate_transport(&server.transport)?;
+            if let Some(auth) = &server.auth {
+                if !matches!(server.transport, Transport::Http { .. }) {
+                    return Err(Error::Invalid(format!(
+                        "MCP server {} auth is only supported on http transport",
+                        server.name
+                    )));
+                }
+                if auth.method != "oauth" {
+                    return Err(Error::Invalid(format!(
+                        "Unsupported MCP auth method: {}",
+                        auth.method
+                    )));
+                }
+                if !matches!(auth.registration.as_str(), "" | "dynamic") {
+                    return Err(Error::Invalid(format!(
+                        "Unsupported MCP auth registration: {}",
+                        auth.registration
+                    )));
+                }
+                if let Some(issuer) = &auth.issuer_url {
+                    validate_endpoint(issuer)?;
+                }
+                for scope in &auth.scopes {
+                    if scope.is_empty()
+                        || scope.chars().any(|c| c.is_whitespace() || c.is_control())
+                    {
+                        return Err(Error::Invalid(format!("Invalid OAuth scope: {scope}")));
+                    }
+                }
+            }
         }
         Ok(())
     }

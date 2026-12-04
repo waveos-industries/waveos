@@ -1,5 +1,8 @@
-use super::manifest::{Format, InputKind, Manifest, validate_env_name};
-use super::trust::Tier;
+use super::{
+    manifest::{Format, InputKind, Manifest},
+    secrets::validate_secret_ref,
+    trust::Tier,
+};
 use crate::{
     Error, Result,
     profile::DEFAULT_PROFILE_ID,
@@ -87,7 +90,7 @@ pub fn normalize_input(manifest: &Manifest, input_id: &str, value: &str) -> Resu
         )));
     }
     match spec.kind {
-        InputKind::Secret => validate_env_name(value)?,
+        InputKind::Secret => validate_secret_ref(value)?,
         InputKind::Boolean => {
             if !matches!(value, "true" | "false") {
                 return Err(Error::Invalid(format!(

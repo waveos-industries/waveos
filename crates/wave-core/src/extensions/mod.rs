@@ -2,9 +2,12 @@ pub mod agent_plugin;
 pub mod cache;
 pub mod lifecycle;
 pub mod manifest;
+pub mod mcp_probe;
+pub mod oauth;
 pub mod registry;
 pub mod resolve;
 pub mod runtime;
+pub mod secrets;
 pub mod trust;
 pub mod wave_format;
 

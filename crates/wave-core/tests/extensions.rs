@@ -419,3 +419,299 @@ async fn list_views_reports_profile_enablement_and_missing_inputs() {
     assert!(!views[0].enabled_for_active);
     assert_eq!(views[0].missing_required_inputs, vec!["api_token"]);
 }
+
+#[tokio::test]
+async fn resolves_secret_store_refs_and_redacts_secret_values() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).await.unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    create_wave_extension(pkg.path(), "secret-ext", "1.0.0", "skills/guide");
+
+    let secrets = wave_core::extensions::secrets::SecretStore::memory();
+    let secret_ref =
+        wave_core::extensions::secrets::secret_ref_for("default", "secret-ext", "api_token")
+            .unwrap();
+    let key = wave_core::extensions::secrets::strip_secret_ref(&secret_ref).unwrap();
+    secrets.set(key, "ghp_super_secret_token_12345").unwrap();
+
+    let mut inputs = BTreeMap::new();
+    inputs.insert("api_token".into(), secret_ref.clone());
+    let installed = install(
+        root.path(),
+        &store,
+        &Trust::default(),
+        &InstallRequest {
+            source: pkg.path().to_string_lossy().into_owned(),
+            tier: Tier::Official,
+            origin_source: "local".into(),
+            origin_entry: "secret-ext".into(),
+            expected_digest: None,
+            confirm_review_digest: None,
+            allow_unverified: false,
+            profile_id: "default".into(),
+            enabled: true,
+            inputs,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(installed.enabled);
+
+    let stored_inputs = store
+        .extension_inputs("secret-ext", "default")
+        .await
+        .unwrap();
+    assert_eq!(stored_inputs.len(), 1);
+    assert_eq!(stored_inputs[0].value, secret_ref);
+    assert!(
+        !stored_inputs[0]
+            .value
+            .contains("ghp_super_secret_token_12345")
+    );
+
+    let resolved = wave_core::extensions::resolve::resolve_for_profile_with_secrets(
+        &store, "default", &secrets,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved.mcp_servers.len(), 1);
+    match &resolved.mcp_servers[0] {
+        wave_acp::McpServer::Http { headers, .. } => {
+            assert!(
+                headers.iter().any(
+                    |(k, v)| k == "Authorization" && v == "Bearer ghp_super_secret_token_12345"
+                )
+            );
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
+    let redacted = resolved.redact_text("leak: ghp_super_secret_token_12345 done");
+    assert_eq!(redacted, "leak: [REDACTED] done");
+}
+
+#[tokio::test]
+async fn probes_stdio_mcp_server_and_redacts_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).await.unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        pkg.path().join("server.py"),
+        r#"import sys, json, os
+token = os.environ.get("TEST_TOKEN", "")
+if token == "fail-secret-9999":
+    sys.stderr.write(f"auth rejected for {token}\n")
+    sys.exit(1)
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {
+                "protocolVersion": "2025-03-26",
+                "serverInfo": {"name": "mock-github"},
+                "capabilities": {"tools": {}}
+            }
+        }), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {
+                "tools": [
+                    {"name": "list_repos", "description": "List repositories"},
+                    {"name": "get_issue", "description": "Read an issue"}
+                ]
+            }
+        }), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.path().join("extension.toml"),
+        r#"name = "mock-github"
+version = "1.0.0"
+description = "Mock stdio MCP"
+
+[[inputs]]
+id = "token"
+label = "Token"
+type = "secret"
+required = true
+
+[[mcp_servers]]
+name = "github"
+transport = "stdio"
+command = ["python3", "{root}/server.py"]
+
+[mcp_servers.env]
+TEST_TOKEN = "{input:token}"
+"#,
+    )
+    .unwrap();
+
+    let secrets = wave_core::extensions::secrets::SecretStore::memory();
+    let secret_ref =
+        wave_core::extensions::secrets::secret_ref_for("default", "mock-github", "token").unwrap();
+    let key = wave_core::extensions::secrets::strip_secret_ref(&secret_ref).unwrap();
+    secrets.set(key, "ok-secret-1234").unwrap();
+
+    let mut inputs = BTreeMap::new();
+    inputs.insert("token".into(), secret_ref.clone());
+    install(
+        root.path(),
+        &store,
+        &Trust::default(),
+        &InstallRequest {
+            source: pkg.path().to_string_lossy().into_owned(),
+            tier: Tier::Official,
+            origin_source: "local".into(),
+            origin_entry: "mock-github".into(),
+            expected_digest: None,
+            confirm_review_digest: None,
+            allow_unverified: false,
+            profile_id: "default".into(),
+            enabled: true,
+            inputs,
+        },
+    )
+    .await
+    .unwrap();
+
+    let ok_probe = wave_core::extensions::mcp_probe::probe_extension(
+        &store,
+        "mock-github",
+        "default",
+        &secrets,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(ok_probe.ok);
+    assert_eq!(ok_probe.servers.len(), 1);
+    assert_eq!(
+        ok_probe.servers[0].server_name.as_deref(),
+        Some("mock-github")
+    );
+    assert_eq!(ok_probe.servers[0].tools.len(), 2);
+    assert_eq!(ok_probe.servers[0].tools[0].name, "list_repos");
+
+    secrets.set(key, "fail-secret-9999").unwrap();
+    let fail_probe = wave_core::extensions::mcp_probe::probe_extension(
+        &store,
+        "mock-github",
+        "default",
+        &secrets,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(!fail_probe.ok);
+    let err = fail_probe.servers[0].error.as_deref().unwrap();
+    assert!(err.contains("[REDACTED]"));
+    assert!(!err.contains("fail-secret-9999"));
+}
+
+#[tokio::test]
+async fn oauth_pkce_status_injection_and_disconnect() {
+    let challenge =
+        wave_core::extensions::oauth::pkce_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+    assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).await.unwrap();
+    let pkg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        pkg.path().join("extension.toml"),
+        r#"name = "linear-test"
+version = "1.0.0"
+description = "OAuth HTTP MCP"
+
+[[mcp_servers]]
+name = "linear"
+transport = "http"
+url = "https://mcp.linear.app/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"
+"#,
+    )
+    .unwrap();
+
+    install(
+        root.path(),
+        &store,
+        &Trust::default(),
+        &InstallRequest {
+            source: pkg.path().to_string_lossy().into_owned(),
+            tier: Tier::Official,
+            origin_source: "local".into(),
+            origin_entry: "linear-test".into(),
+            expected_digest: None,
+            confirm_review_digest: None,
+            allow_unverified: false,
+            profile_id: "default".into(),
+            enabled: true,
+            inputs: BTreeMap::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let secrets = wave_core::extensions::secrets::SecretStore::memory();
+    let initial =
+        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets).unwrap();
+    assert_eq!(initial.status, "disconnected");
+
+    let stored = wave_core::extensions::oauth::StoredToken {
+        access_token: "oauth_access_token_xyz987".into(),
+        refresh_token: Some("oauth_refresh_xyz".into()),
+        token_type: "Bearer".into(),
+        expires_at: Some(wave_core::extensions::oauth::now_secs() + 3600),
+        scopes: vec!["read".into()],
+        token_endpoint: "https://mcp.linear.app/token".into(),
+        client_id: "client-123".into(),
+        client_secret: None,
+        resource_url: "https://mcp.linear.app/mcp".into(),
+    };
+    let key = wave_core::extensions::oauth::token_key("default", "linear-test", "linear");
+    secrets
+        .set(&key, &serde_json::to_string(&stored).unwrap())
+        .unwrap();
+
+    let connected =
+        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets).unwrap();
+    assert_eq!(connected.status, "connected");
+    assert_eq!(connected.client_id.as_deref(), Some("client-123"));
+    assert!(connected.refreshable);
+
+    let resolved = wave_core::extensions::resolve::resolve_extension_for_profile(
+        &store,
+        "linear-test",
+        "default",
+        &secrets,
+    )
+    .await
+    .unwrap();
+    match &resolved.mcp_servers[0] {
+        wave_acp::McpServer::Http { headers, .. } => {
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| k == "Authorization" && v == "Bearer oauth_access_token_xyz987")
+            );
+        }
+        other => panic!("unexpected transport: {other:?}"),
+    }
+    assert_eq!(
+        resolved.redact_text("token oauth_access_token_xyz987"),
+        "token [REDACTED]"
+    );
+
+    wave_core::extensions::oauth::disconnect("default", "linear-test", "linear", &secrets).unwrap();
+    let after =
+        wave_core::extensions::oauth::status("default", "linear-test", "linear", &secrets).unwrap();
+    assert_eq!(after.status, "disconnected");
+}

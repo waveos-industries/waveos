@@ -125,6 +125,7 @@ impl Builder {
             return Ok(Some(McpServer {
                 name: name.to_owned(),
                 transport: Transport::Stdio { command, env },
+                auth: None,
             }));
         }
         if let Some(url) = object.get("url").and_then(Value::as_str) {
@@ -137,6 +138,7 @@ impl Builder {
             return Ok(Some(McpServer {
                 name: name.to_owned(),
                 transport: Transport::Http { url, headers },
+                auth: None,
             }));
         }
         self.note(&component, "Server has neither command nor url; skipped");

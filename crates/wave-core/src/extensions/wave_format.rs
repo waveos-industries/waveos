@@ -1,5 +1,5 @@
 use super::manifest::{
-    Format, InputKind, InputSpec, Manifest, McpServer, Skill, Transport, validate_env_name,
+    Format, InputKind, InputSpec, Manifest, McpAuth, McpServer, Skill, Transport, validate_env_name,
 };
 use crate::{Error, Result};
 use serde::Deserialize;
@@ -45,6 +45,18 @@ struct RawSkill {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawAuth {
+    method: String,
+    #[serde(default)]
+    registration: String,
+    #[serde(default)]
+    issuer_url: Option<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawServer {
     name: String,
     transport: String,
@@ -56,6 +68,8 @@ struct RawServer {
     env: BTreeMap<String, String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    #[serde(default)]
+    auth: Option<RawAuth>,
 }
 
 pub fn parse(root: &Path, text: &str) -> Result<Manifest> {
@@ -136,8 +150,15 @@ fn convert_server(raw: RawServer) -> Result<McpServer> {
             )));
         }
     };
+    let auth = raw.auth.map(|auth| McpAuth {
+        method: auth.method,
+        registration: auth.registration,
+        issuer_url: auth.issuer_url,
+        scopes: auth.scopes,
+    });
     Ok(McpServer {
         name: raw.name,
         transport,
+        auth,
     })
 }
