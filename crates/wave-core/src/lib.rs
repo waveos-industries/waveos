@@ -2,10 +2,14 @@ pub mod config;
 pub mod context;
 pub mod domain;
 pub mod engine;
+pub mod extensions;
 #[cfg(unix)]
 pub mod ipc;
+pub mod marketplace;
+mod migrations;
 pub mod planning;
 pub mod process;
+pub mod profile;
 pub mod project;
 pub mod provider;
 pub mod router;

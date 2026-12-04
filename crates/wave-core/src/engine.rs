@@ -159,14 +159,19 @@ impl Engine {
             let approved = std::mem::take(&mut task.approved_tools);
             task.permission_pending = None;
             self.store.save(&task).await?;
+            let active_profile = self.store.active_profile_id().await?;
+            let extensions =
+                crate::extensions::resolve::resolve_for_profile(&self.store, &active_profile)
+                    .await?;
             let pack = task_pack_in(
                 &self.root,
                 &workspace.path,
                 &task,
                 self.config.policy.context_bytes,
             )?;
+            let skills_prompt = extensions.skills_prompt();
             let prompt = format!(
-                "{pack}\nVerification command: {:?}\nPrevious verification:\n{feedback}",
+                "{pack}{skills_prompt}\nVerification command: {:?}\nPrevious verification:\n{feedback}",
                 task.verify
             );
             if prompt.len() > self.config.policy.context_bytes {
@@ -185,6 +190,7 @@ impl Engine {
                             prompt: &prompt,
                             model: &model.name,
                             approved_tools: &approved,
+                            mcp_servers: &extensions.mcp_servers,
                             timeout,
                             output_limit: self.config.policy.output_bytes,
                         },
@@ -192,7 +198,7 @@ impl Engine {
                     .await
                 {
                     Ok(response) => {
-                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only"})).await?;
+                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","mcp_servers":extensions.mcp_servers.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
                     Err(wave_acp::Error::Permission { hash, title }) => {
@@ -219,14 +225,15 @@ impl Engine {
                 provider::apply_changes(&workspace.path, &completion)?;
                 completion.summary
             };
+            let mut sanitized = provider::redact(&output, &model.api_key_env);
+            for env_name in &extensions.secret_envs {
+                sanitized = provider::redact(&sanitized, env_name);
+            }
             self.store
                 .record(
                     id,
                     "agent_summary",
-                    &compact(
-                        &provider::redact(&output, &model.api_key_env),
-                        self.config.policy.output_bytes,
-                    ),
+                    &compact(&sanitized, self.config.policy.output_bytes),
                 )
                 .await?;
             self.store.transition(id, State::Verifying, None).await?;

@@ -8,6 +8,13 @@ pub struct Config {
     pub workspace: Workspace,
     pub policy: Policy,
     pub models: Models,
+    pub trust: Trust,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Trust {
+    pub allow_unverified: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

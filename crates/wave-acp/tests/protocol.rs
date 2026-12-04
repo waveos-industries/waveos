@@ -4,7 +4,7 @@
 )]
 
 use std::time::Duration;
-use wave_acp::{Request, run};
+use wave_acp::{McpServer, Request, run};
 
 #[tokio::test]
 async fn performs_initialize_new_and_prompt_handshake() {
@@ -29,6 +29,7 @@ for line in sys.stdin:
         prompt: "test",
         model: "",
         approved_tools: &[],
+        mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
     })
@@ -61,6 +62,7 @@ for line in sys.stdin:
         prompt: "test",
         model: "",
         approved_tools,
+        mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
     };
@@ -75,4 +77,58 @@ for line in sys.stdin:
         std::fs::read_to_string(dir.path().join("result.txt")).unwrap(),
         "done"
     );
+}
+
+#[tokio::test]
+async fn passes_configured_mcp_servers_to_session_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mcp-agent.py");
+    std::fs::write(&script, r#"import sys,json
+seen=[]
+for line in sys.stdin:
+ r=json.loads(line)
+ m=r.get('method')
+ if m=='initialize': v={'protocolVersion':1,'agentCapabilities':{}}
+ elif m=='session/new':
+  seen=r.get('params',{}).get('mcpServers',[])
+  v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':json.dumps(seen)}}}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else: v={}
+ if 'id' in r: print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let servers = vec![
+        McpServer::Stdio {
+            name: "docs".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "docs-mcp".into()],
+            env: vec![("API_KEY".into(), "val".into())],
+        },
+        McpServer::Http {
+            name: "remote".into(),
+            url: "https://example.invalid/mcp".into(),
+            headers: vec![("Authorization".into(), "Bearer tok".into())],
+        },
+    ];
+    let result = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &servers,
+        timeout: Duration::from_secs(5),
+        output_limit: 4000,
+    })
+    .await
+    .unwrap();
+    let received: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let list = received.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["name"], "docs");
+    assert_eq!(list[0]["command"], "npx");
+    assert_eq!(list[1]["name"], "remote");
+    assert_eq!(list[1]["type"], "http");
 }

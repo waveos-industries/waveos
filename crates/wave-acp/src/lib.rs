@@ -20,12 +20,52 @@ pub enum Error {
     Permission { hash: String, title: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpServer {
+    Stdio {
+        name: String,
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+    Http {
+        name: String,
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+impl McpServer {
+    fn to_acp_json(&self) -> Value {
+        match self {
+            Self::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => json!({
+                "name": name,
+                "command": command,
+                "args": args,
+                "env": env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>(),
+            }),
+            Self::Http { name, url, headers } => json!({
+                "type": "http",
+                "name": name,
+                "url": url,
+                "headers": headers.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>(),
+            }),
+        }
+    }
+}
+
 pub struct Request<'a> {
     pub command: &'a [String],
     pub cwd: &'a Path,
     pub prompt: &'a str,
     pub model: &'a str,
     pub approved_tools: &'a [String],
+    pub mcp_servers: &'a [McpServer],
     pub timeout: Duration,
     pub output_limit: usize,
 }
@@ -262,8 +302,16 @@ async fn execute(
     if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
         return Err(Error::Protocol("Agent did not negotiate ACP v1".into()));
     }
+    let mcp_servers: Vec<Value> = request
+        .mcp_servers
+        .iter()
+        .map(McpServer::to_acp_json)
+        .collect();
     let session = client
-        .call("session/new", json!({"cwd":request.cwd,"mcpServers":[]}))
+        .call(
+            "session/new",
+            json!({"cwd":request.cwd,"mcpServers":mcp_servers}),
+        )
         .await?;
     let session_id = session
         .get("sessionId")
