@@ -2,6 +2,7 @@ use super::*;
 use axum::extract::Query;
 use serde::Deserialize;
 use std::path::{Component, Path};
+use tokio::io::AsyncWriteExt;
 use wave_core::process::run_command;
 
 #[derive(Deserialize)]
@@ -33,7 +34,8 @@ pub(super) async fn writer_lock(
 ) -> Result<wave_core::workspace::Lock> {
     let name = if let Some(id) = task {
         let task = app.store.get(id).await?;
-        if task.mode.as_deref() == Some("worktree") && task.workspace.is_some() {
+        if task.mode == Some(wave_core::domain::WorkspaceMode::Worktree) && task.workspace.is_some()
+        {
             format!("worktree-{id}.lock")
         } else {
             "branch.lock".into()
@@ -53,14 +55,32 @@ fn permitted(path: &Path) -> Result<()> {
         "Caminho relativo inválido"
     );
     anyhow::ensure!(
-        !path.components().any(
-            |part| part.as_os_str().to_str().is_some_and(|part| matches!(
-                part,
-                ".git" | ".waveos" | ".env" | "credentials" | "id_rsa" | "id_ed25519"
-            ) || part.starts_with(".env."))
-        ),
+        !wave_core::context::is_protected(path),
         "Arquivo privado ou interno"
     );
+    Ok(())
+}
+
+fn resolve(root: &Path, requested: &Path) -> Result<PathBuf> {
+    permitted(requested)?;
+    let resolved = wave_core::context::project_file(root, requested)?;
+    let relative = resolved
+        .strip_prefix(root)
+        .map_err(|_| anyhow::anyhow!("Arquivo fora do workspace"))?;
+    permitted(relative)?;
+    Ok(resolved)
+}
+
+async fn refuse_symlinks(root: &Path, requested: &Path) -> Result<()> {
+    let mut current = root.to_path_buf();
+    for component in requested.components() {
+        current.push(component);
+        let metadata = tokio::fs::symlink_metadata(&current).await?;
+        anyhow::ensure!(
+            !metadata.file_type().is_symlink(),
+            "Edição por link simbólico não é permitida"
+        );
+    }
     Ok(())
 }
 
@@ -98,11 +118,12 @@ pub(super) async fn read(
 ) -> ApiResult<Json<Value>> {
     permitted(Path::new(&input.path))?;
     let root = workspace(&app, input.task.as_deref()).await?;
-    let path = wave_core::context::project_file(&root, Path::new(&input.path))?;
-    if !path.is_file() || path.metadata()?.len() > 1_000_000 {
+    let path = resolve(&root, Path::new(&input.path))?;
+    let metadata = tokio::fs::metadata(&path).await?;
+    if !metadata.is_file() || metadata.len() > 1_000_000 {
         return Err(anyhow::anyhow!("Selecione um arquivo de texto com até 1 MB").into());
     }
-    let text = std::fs::read_to_string(&path)?;
+    let text = tokio::fs::read_to_string(&path).await?;
     let content = app.redactor().await?.redact(&text);
     Ok(Json(
         json!({"path":input.path,"content":content,"redacted":content!=text}),
@@ -130,17 +151,19 @@ pub(super) async fn write(
     }
     let root = workspace(&app, input.task.as_deref()).await?;
     let _lock = writer_lock(&app, input.task.as_deref()).await?;
-    if app
-        .store
-        .list()
-        .await?
-        .iter()
-        .any(|task| task.state.active())
-    {
-        return Err(anyhow::anyhow!("Aguarde as execuções antes de editar arquivos").into());
+    if app.store.any_active().await? {
+        return Err(super::conflict("Aguarde as execuções antes de editar arquivos").into());
     }
-    let path = wave_core::context::project_file(&root, Path::new(&input.path))?;
-    std::fs::write(path, &input.content)?;
+    refuse_symlinks(&root, Path::new(&input.path)).await?;
+    let path = resolve(&root, Path::new(&input.path))?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .await?;
+    file.write_all(input.content.as_bytes()).await?;
+    file.flush().await?;
     Ok(Json(json!({"ok":true})))
 }
 

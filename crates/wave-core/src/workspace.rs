@@ -1,4 +1,4 @@
-use crate::{Error, Result, process::run_command, store::validate_id};
+use crate::{Error, Result, domain::WorkspaceMode, process::run_command, store::validate_id};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
@@ -28,7 +28,7 @@ impl Lock {
             .write(true)
             .open(path)?;
         file.try_lock().map_err(|_| {
-            Error::Invalid(format!("Resource is already locked: {}", path.display()))
+            Error::Conflict(format!("Resource is already locked: {}", path.display()))
         })?;
         Ok(Self { _file: file })
     }
@@ -55,7 +55,7 @@ async fn git(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 impl Workspace {
-    pub async fn acquire(root: &Path, id: &str, mode: &str) -> Result<Self> {
+    pub async fn acquire(root: &Path, id: &str, mode: WorkspaceMode) -> Result<Self> {
         validate_id(id)?;
         let root = root.canonicalize()?;
         let git_root = PathBuf::from(
@@ -68,14 +68,16 @@ impl Workspace {
                 "Run WaveOS from the Git repository root".into(),
             ));
         }
-        let lock = Lock::acquire(&root.join(".waveos/locks").join(if mode == "branch" {
-            "branch.lock".into()
-        } else {
-            format!("worktree-{id}.lock")
-        }))?;
+        let lock = Lock::acquire(&root.join(".waveos/locks").join(
+            if mode == WorkspaceMode::Branch {
+                "branch.lock".into()
+            } else {
+                format!("worktree-{id}.lock")
+            },
+        ))?;
         let path = match mode {
-            "branch" => root,
-            "worktree" => {
+            WorkspaceMode::Branch => root,
+            WorkspaceMode::Worktree => {
                 let path = root.join(".waveos/worktrees").join(id);
                 if !path.exists() {
                     let path_text = path
@@ -103,18 +105,11 @@ impl Workspace {
                 }
                 path
             }
-            _ => {
-                return Err(Error::Invalid(
-                    "Workspace mode must be branch or worktree".into(),
-                ));
-            }
         };
         Ok(Self { path, _lock: lock })
     }
 
     pub async fn fingerprint(&self) -> Result<String> {
-        use std::io::Read;
-        let mut hash = Sha256::new();
         let files = git(
             &self.path,
             &[
@@ -126,52 +121,10 @@ impl Workspace {
             ],
         )
         .await?;
-        let mut files: Vec<_> = files
-            .split('\0')
-            .filter(|file| !file.is_empty() && !file.starts_with(".waveos/"))
-            .collect();
-        files.sort_unstable();
-        files.dedup();
-        for file in files {
-            hash.update(file.as_bytes());
-            hash.update([0]);
-            let path = self.path.join(file);
-            match std::fs::symlink_metadata(&path) {
-                Ok(metadata) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        hash.update(metadata.permissions().mode().to_le_bytes());
-                    }
-                    if metadata.file_type().is_symlink() {
-                        hash.update(b"symlink");
-                        hash.update(std::fs::read_link(path)?.as_os_str().as_encoded_bytes());
-                    } else if metadata.is_file() {
-                        hash.update(b"file");
-                        hash.update(metadata.len().to_le_bytes());
-                        let mut input = File::open(path)?;
-                        let mut buffer = [0_u8; 65536];
-                        loop {
-                            let size = input.read(&mut buffer)?;
-                            if size == 0 {
-                                break;
-                            }
-                            hash.update(&buffer[..size]);
-                        }
-                    } else {
-                        return Err(Error::Invalid(
-                            "Unsupported repository entry in fingerprint".into(),
-                        ));
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    hash.update(b"deleted")
-                }
-                Err(error) => return Err(error.into()),
-            }
-            hash.update([0]);
-        }
-        Ok(format!("{:x}", hash.finalize()))
+        let root = self.path.clone();
+        tokio::task::spawn_blocking(move || hash_files(&root, &files))
+            .await
+            .map_err(|error| Error::Invalid(format!("Fingerprint task failed: {error}")))?
     }
 
     pub async fn ensure_dependency_integrated(&self, dependency: &Path) -> Result<()> {
@@ -197,6 +150,55 @@ impl Workspace {
         git(&self.path,&["merge-base","--is-ancestor",revision.trim(),"HEAD"]).await.map_err(|_|Error::Invalid("Dependency commit is not integrated into this workspace; integrate it before continuing".into()))?;
         Ok(())
     }
+}
+
+fn hash_files(root: &Path, listing: &str) -> Result<String> {
+    use std::io::Read;
+    let mut hash = Sha256::new();
+    let mut files: Vec<_> = listing
+        .split('\0')
+        .filter(|file| !file.is_empty() && !file.starts_with(".waveos/"))
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    for file in files {
+        hash.update(file.as_bytes());
+        hash.update([0]);
+        let path = root.join(file);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    hash.update(metadata.permissions().mode().to_le_bytes());
+                }
+                if metadata.file_type().is_symlink() {
+                    hash.update(b"symlink");
+                    hash.update(std::fs::read_link(path)?.as_os_str().as_encoded_bytes());
+                } else if metadata.is_file() {
+                    hash.update(b"file");
+                    hash.update(metadata.len().to_le_bytes());
+                    let mut input = File::open(path)?;
+                    let mut buffer = [0_u8; 65536];
+                    loop {
+                        let size = input.read(&mut buffer)?;
+                        if size == 0 {
+                            break;
+                        }
+                        hash.update(&buffer[..size]);
+                    }
+                } else {
+                    return Err(Error::Invalid(
+                        "Unsupported repository entry in fingerprint".into(),
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hash.update(b"deleted"),
+            Err(error) => return Err(error.into()),
+        }
+        hash.update([0]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]

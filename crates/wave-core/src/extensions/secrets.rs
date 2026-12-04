@@ -1,5 +1,4 @@
 use crate::{Error, Result, extensions::manifest::validate_env_name};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -67,6 +66,7 @@ impl SecretStore {
     pub fn system(root: &Path) -> Self {
         #[cfg(target_os = "macos")]
         {
+            use sha2::{Digest, Sha256};
             let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
             let hash = format!(
                 "{:x}",
@@ -92,7 +92,7 @@ impl SecretStore {
         }
     }
 
-    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+    pub async fn set(&self, key: &str, value: &str) -> Result<()> {
         validate_secret_key(key)?;
         if value.is_empty() || value.len() > MAX_SECRET_BYTES || value.chars().any(char::is_control)
         {
@@ -100,7 +100,10 @@ impl SecretStore {
         }
         match &self.backend {
             #[cfg(target_os = "macos")]
-            Backend::Keychain { service } => keychain_set(service, key, value),
+            Backend::Keychain { service } => {
+                let (service, key, value) = (service.clone(), key.to_owned(), value.to_owned());
+                blocking(move || keychain_set(&service, &key, &value)).await
+            }
             #[cfg(not(target_os = "macos"))]
             Backend::Unsupported => Err(Error::Invalid(
                 "System secret store is unavailable on this platform; bind an environment variable instead".into(),
@@ -115,11 +118,14 @@ impl SecretStore {
         }
     }
 
-    pub fn get(&self, key: &str) -> Result<Option<String>> {
+    pub async fn get(&self, key: &str) -> Result<Option<String>> {
         validate_secret_key(key)?;
         match &self.backend {
             #[cfg(target_os = "macos")]
-            Backend::Keychain { service } => keychain_get(service, key),
+            Backend::Keychain { service } => {
+                let (service, key) = (service.clone(), key.to_owned());
+                blocking(move || keychain_get(&service, &key)).await
+            }
             #[cfg(not(target_os = "macos"))]
             Backend::Unsupported => Ok(None),
             Backend::Memory(map) => {
@@ -131,11 +137,14 @@ impl SecretStore {
         }
     }
 
-    pub fn delete(&self, key: &str) -> Result<()> {
+    pub async fn delete(&self, key: &str) -> Result<()> {
         validate_secret_key(key)?;
         match &self.backend {
             #[cfg(target_os = "macos")]
-            Backend::Keychain { service } => keychain_delete(service, key),
+            Backend::Keychain { service } => {
+                let (service, key) = (service.clone(), key.to_owned());
+                blocking(move || keychain_delete(&service, &key)).await
+            }
             #[cfg(not(target_os = "macos"))]
             Backend::Unsupported => Ok(()),
             Backend::Memory(map) => {
@@ -147,6 +156,15 @@ impl SecretStore {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+async fn blocking<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|error| Error::Invalid(format!("Keychain task failed: {error}")))?
 }
 
 #[cfg(target_os = "macos")]
@@ -213,11 +231,18 @@ fn keychain_get(service: &str, account: &str) -> Result<Option<String>> {
 fn keychain_delete(service: &str, account: &str) -> Result<()> {
     use std::process::{Command, Stdio};
 
-    let _ = Command::new("/usr/bin/security")
+    const ITEM_NOT_FOUND: i32 = 44;
+    let status = Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", service, "-a", account])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()?;
-    Ok(())
+    if status.success() || status.code() == Some(ITEM_NOT_FOUND) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(
+            "Failed to delete secret from macOS Keychain".into(),
+        ))
+    }
 }

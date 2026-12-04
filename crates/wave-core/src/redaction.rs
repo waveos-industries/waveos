@@ -23,18 +23,25 @@ impl Redactor {
 
     pub async fn for_config(config: &Config, store: &Store) -> Result<Self> {
         let agents = store.documents("agents").await?;
-        let names = [
-            config.models.fast.api_key_env.as_str(),
-            config.models.deep.api_key_env.as_str(),
-            "WAVE_API_KEY",
-        ]
-        .into_iter()
-        .chain(
+        let names = Self::model_names(config).chain(
             agents
                 .iter()
                 .filter_map(|agent| agent.pointer("/model/api_key_env").and_then(Value::as_str)),
         );
         Ok(Self::from_env(names))
+    }
+
+    pub fn for_models(config: &Config) -> Self {
+        Self::from_env(Self::model_names(config))
+    }
+
+    fn model_names(config: &Config) -> impl Iterator<Item = &str> {
+        [
+            config.models.fast.api_key_env.as_str(),
+            config.models.deep.api_key_env.as_str(),
+            "WAVE_API_KEY",
+        ]
+        .into_iter()
     }
 
     pub fn extend(&mut self, values: impl IntoIterator<Item = String>) {

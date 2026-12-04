@@ -126,7 +126,7 @@ pub async fn generate(
         ));
     }
     let model = config.model(Tier::Deep);
-    if model.transport != "openai" {
+    if model.transport != crate::config::Transport::Openai {
         return Err(Error::Invalid("Automatic planning requires the bounded openai transport; alternatively import a JSON plan with --from".into()));
     }
     let id = format!(

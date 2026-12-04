@@ -170,7 +170,10 @@ impl Client {
                     .pointer("/params/update")
                     .cloned()
                     .unwrap_or(Value::Null);
-                let _ = sender.try_send(update);
+                sender
+                    .send(update)
+                    .await
+                    .map_err(|_| Error::Protocol("Activity receiver closed".into()))?;
             }
             if message
                 .pointer("/params/update/sessionUpdate")

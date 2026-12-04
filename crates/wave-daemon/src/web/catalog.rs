@@ -25,17 +25,14 @@ pub(super) fn now_nanos() -> u128 {
 async fn save_config(app: &Shared, config: &Config) -> Result<()> {
     config.validate()?;
     anyhow::ensure!(
-        !app.store
-            .list()
-            .await?
-            .iter()
-            .any(|task| task.state.active()),
-        "Aguarde as tarefas antes de mudar a configuração"
+        !app.store.any_active().await?,
+        super::conflict("Aguarde as tarefas antes de mudar a configuração")
     );
     let _lock = Lock::acquire(&app.root.join(".waveos/locks/config.lock"))?;
     let temporary = app.root.join(".waveos/config.tmp");
-    std::fs::write(&temporary, toml::to_string_pretty(config)?)?;
-    std::fs::rename(temporary, app.root.join("waveos.toml"))?;
+    tokio::fs::write(&temporary, toml::to_string_pretty(config)?).await?;
+    tokio::fs::rename(temporary, app.root.join("waveos.toml")).await?;
+    app.notify_change();
     Ok(())
 }
 pub(super) async fn config(
@@ -126,7 +123,12 @@ pub(super) async fn plan(
         planning::import(&app.root, &app.store, &config, &plan).await?;
         Ok(Json(json!({"ok":true,"tasks":plan.tasks.len()})))
     };
-    tokio::select! {result=operation=>result,_=super::wait_shutdown(&app)=>Err(anyhow::anyhow!("Planejamento interrompido pelo encerramento do WaveOS").into())}
+    tokio::select! {
+        result = operation => result,
+        _ = app.stopped() => {
+            Err(anyhow::anyhow!("Planejamento interrompido pelo encerramento do WaveOS").into())
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -214,73 +216,121 @@ pub(super) async fn delete_schedule(
 }
 
 pub(super) async fn scheduler(app: Shared) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if app.stopping.load(std::sync::atomic::Ordering::Acquire) {
-            break;
+        tokio::select! {
+            _ = app.stopped() => break,
+            _ = ticker.tick() => {}
         }
-        let _ = tick(&app).await;
+        if let Err(error) = tick(&app).await {
+            eprintln!("WaveOS: falha no agendador: {}", app.describe(&error).await);
+        }
     }
 }
+
 async fn tick(app: &Shared) -> Result<()> {
-    if app.stopping.load(std::sync::atomic::Ordering::Acquire) {
+    if app.is_stopping() {
         return Ok(());
     }
-    let _lock = match Lock::acquire(&app.root.join(".waveos/locks/scheduler.lock")) {
-        Ok(lock) => lock,
-        Err(_) => return Ok(()),
+    let Ok(_lock) = Lock::acquire(&app.root.join(".waveos/locks/scheduler.lock")) else {
+        return Ok(());
     };
-    for document in app.store.documents("schedules").await? {
-        let mut schedule: Schedule = serde_json::from_value(document)?;
+    for (key, payload) in app.store.keyed_documents("schedules").await? {
+        let schedule = match serde_json::from_str::<Schedule>(&payload) {
+            Ok(schedule) => schedule,
+            Err(error) => {
+                disable_corrupt(app, &key, &payload, &error.to_string()).await?;
+                continue;
+            }
+        };
         if !schedule.enabled || schedule.next_run > now() {
             continue;
         }
-        let template = app.store.get(&schedule.task_id).await?;
-        if schedule.runs >= schedule.max_runs
-            || schedule.remaining_micros < template.cost_ceiling_micros
-        {
-            schedule.enabled = false;
-            schedule.last_error = Some("Limite de execuções ou orçamento atingido".into());
-        } else {
-            let mut task = Task::new(
-                format!("AUTO-{}", now_nanos()),
-                format!("{} · execução {}", schedule.title, schedule.runs + 1),
-                template.cost_ceiling_micros,
-                template.token_budget,
-            );
-            task.prompt = template.prompt;
-            task.verify = template.verify;
-            task.sections = template.sections;
-            task.adrs = template.adrs;
-            task.agent = template.agent;
-            task.tier = template.tier;
-            task.mode = template.mode;
-            task.require_red = Some(false);
-            schedule.runs += 1;
-            schedule.remaining_micros -= task.cost_ceiling_micros;
-            schedule.next_run = now().saturating_add(schedule.interval_secs);
-            if schedule.runs >= schedule.max_runs {
-                schedule.enabled = false;
-            }
-            app.store
-                .put_document("schedules", &schedule.id, &serde_json::to_value(&schedule)?)
-                .await?;
-            app.store.insert(&task).await?;
-            if let Err(error) = tasks::spawn(app, &task.id).await {
-                schedule.runs = schedule.runs.saturating_sub(1);
-                schedule.remaining_micros = schedule
-                    .remaining_micros
-                    .saturating_add(task.cost_ceiling_micros);
-                schedule.enabled = true;
-                app.store.delete_task(&task.id).await?;
-                schedule.last_error = Some(error.to_string());
-            }
+        let interval = schedule.interval_secs;
+        if let Err(error) = run_schedule(app, schedule).await {
+            record_failure(app, &key, interval, &error).await?;
         }
+    }
+    Ok(())
+}
+
+async fn run_schedule(app: &Shared, mut schedule: Schedule) -> Result<()> {
+    let template = app.store.get(&schedule.task_id).await?;
+    if schedule.runs >= schedule.max_runs
+        || schedule.remaining_micros < template.cost_ceiling_micros
+    {
+        schedule.enabled = false;
+        schedule.last_error = Some("Limite de execuções ou orçamento atingido".into());
+    } else {
+        let mut task = Task::new(
+            format!("AUTO-{}", now_nanos()),
+            format!("{} · execução {}", schedule.title, schedule.runs + 1),
+            template.cost_ceiling_micros,
+            template.token_budget,
+        );
+        task.prompt = template.prompt;
+        task.verify = template.verify;
+        task.sections = template.sections;
+        task.adrs = template.adrs;
+        task.agent = template.agent;
+        task.tier = template.tier;
+        task.mode = template.mode;
+        task.require_red = Some(false);
+        schedule.runs += 1;
+        schedule.remaining_micros -= task.cost_ceiling_micros;
         schedule.next_run = now().saturating_add(schedule.interval_secs);
+        if schedule.runs >= schedule.max_runs {
+            schedule.enabled = false;
+        }
         app.store
             .put_document("schedules", &schedule.id, &serde_json::to_value(&schedule)?)
             .await?;
+        app.store.insert(&task).await?;
+        if let Err(error) = tasks::spawn(app, &task.id).await {
+            schedule.runs = schedule.runs.saturating_sub(1);
+            schedule.remaining_micros = schedule
+                .remaining_micros
+                .saturating_add(task.cost_ceiling_micros);
+            schedule.enabled = true;
+            app.store.delete_task(&task.id).await?;
+            schedule.last_error = Some(app.describe(&error).await);
+        }
     }
+    schedule.next_run = now().saturating_add(schedule.interval_secs);
+    app.store
+        .put_document("schedules", &schedule.id, &serde_json::to_value(&schedule)?)
+        .await?;
+    Ok(())
+}
+
+async fn record_failure(
+    app: &Shared,
+    key: &str,
+    interval: u64,
+    error: &anyhow::Error,
+) -> Result<()> {
+    let message = app.describe(error).await;
+    let Some(mut value) = app.store.document("schedules", key).await? else {
+        return Ok(());
+    };
+    value["last_error"] = json!(message);
+    value["next_run"] = json!(now().saturating_add(interval));
+    app.store.put_document("schedules", key, &value).await?;
+    Ok(())
+}
+
+async fn disable_corrupt(app: &Shared, key: &str, payload: &str, error: &str) -> Result<()> {
+    let message = format!("Automação inválida: {error}");
+    let value = match serde_json::from_str::<Value>(payload) {
+        Ok(Value::Object(mut object)) => {
+            object.insert("enabled".into(), json!(false));
+            object.insert("last_error".into(), json!(message));
+            Value::Object(object)
+        }
+        _ => json!({"id":key,"enabled":false,"last_error":message}),
+    };
+    app.store.put_document("schedules", key, &value).await?;
     Ok(())
 }
 
@@ -300,9 +350,13 @@ mod tests {
             .output()
             .unwrap();
         wave_core::project::init(root.path()).await.unwrap();
-        let mut app = super::super::make_app(root.path().to_owned(), 4321)
-            .await
-            .unwrap();
+        let mut app = super::super::make_app(
+            root.path().to_owned(),
+            4321,
+            super::super::tests::SESSION.into(),
+        )
+        .await
+        .unwrap();
         Arc::get_mut(&mut app).unwrap().capacity = Arc::new(Semaphore::new(0));
         let mut task = Task::new("TEMPLATE".into(), "fixture".into(), 100, 100);
         task.verify = vec!["true".into()];
@@ -340,5 +394,77 @@ mod tests {
         assert_eq!(updated.runs, 0);
         assert!(updated.enabled);
         assert!(updated.last_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn broken_schedules_record_their_own_error_without_blocking_valid_ones() {
+        let root = tempfile::tempdir().unwrap();
+        std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        wave_core::project::init(root.path()).await.unwrap();
+        let mut app = super::super::make_app(
+            root.path().to_owned(),
+            4321,
+            super::super::tests::SESSION.into(),
+        )
+        .await
+        .unwrap();
+        Arc::get_mut(&mut app).unwrap().capacity = Arc::new(Semaphore::new(0));
+        let mut template = Task::new("TEMPLATE".into(), "fixture".into(), 100, 100);
+        template.verify = vec!["true".into()];
+        app.store.insert(&template).await.unwrap();
+        let schedule = |id: &str, task_id: &str| Schedule {
+            id: id.into(),
+            title: "fixture".into(),
+            task_id: task_id.into(),
+            interval_secs: 60,
+            enabled: true,
+            max_runs: 3,
+            remaining_micros: 1000,
+            runs: 0,
+            next_run: 0,
+            last_error: None,
+        };
+        app.store
+            .put_document(
+                "schedules",
+                "A-BROKEN",
+                &json!({"id":"A-BROKEN","interval_secs":"often"}),
+            )
+            .await
+            .unwrap();
+        for (id, task_id) in [("B-MISSING", "DELETED"), ("C-VALID", "TEMPLATE")] {
+            app.store
+                .put_document(
+                    "schedules",
+                    id,
+                    &serde_json::to_value(schedule(id, task_id)).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        tick(&app).await.unwrap();
+        let stored = |id: &'static str| {
+            let app = app.clone();
+            async move { app.store.document("schedules", id).await.unwrap().unwrap() }
+        };
+        let broken = stored("A-BROKEN").await;
+        assert_eq!(broken["enabled"], false);
+        assert!(broken["last_error"].as_str().unwrap().contains("inválida"));
+        let missing = stored("B-MISSING").await;
+        assert!(
+            missing["last_error"]
+                .as_str()
+                .unwrap()
+                .contains("Unknown task")
+        );
+        assert!(missing["next_run"].as_u64().unwrap() > now());
+        let valid: Schedule = serde_json::from_value(stored("C-VALID").await).unwrap();
+        assert!(valid.last_error.is_some());
+        assert!(valid.next_run > now());
+        assert_eq!(valid.remaining_micros, 1000);
     }
 }

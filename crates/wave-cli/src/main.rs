@@ -7,11 +7,10 @@ mod profile;
 
 #[tokio::main]
 async fn main() {
-    if let Err(error) = commands::execute(std::env::args().skip(1).collect()).await {
-        eprintln!(
-            "wave: {}",
-            wave_core::provider::redact(&format!("{error:#}"), "WAVE_API_KEY")
-        );
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(error) = commands::execute(arguments.clone()).await {
+        let redactor = commands::error_redactor(arguments).await;
+        eprintln!("wave: {}", redactor.redact(&format!("{error:#}")));
         std::process::exit(1);
     }
 }

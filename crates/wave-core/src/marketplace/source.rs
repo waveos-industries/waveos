@@ -1,6 +1,10 @@
 use super::{CatalogEntry, MAX_ERROR_BYTES, MAX_RESPONSE_BYTES};
 use crate::{
-    Error, Result, config::validate_endpoint, extensions::trust::Tier, store::validate_id,
+    Error, Result,
+    config::validate_endpoint,
+    extensions::trust::Tier,
+    net::{ReadFailure, Redirects, http_client, read_capped},
+    store::validate_id,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -78,9 +82,7 @@ async fn load_bytes(
 
     let url = resolve_remote_url(location)
         .map_err(|error| FetchFailure::new("invalid", error.to_string()))?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
+    let client = http_client(Duration::from_secs(15), Redirects::Validated)
         .map_err(|error| FetchFailure::new("network", error.to_string()))?;
     let response = client.get(&url).send().await.map_err(|error| {
         if error.is_timeout() {
@@ -95,20 +97,19 @@ async fn load_bytes(
             format!("Catalog returned HTTP {}", response.status()),
         ));
     }
-    let bytes = response.bytes().await.map_err(|error| {
-        if error.is_timeout() {
-            FetchFailure::new("timeout", error.to_string())
-        } else {
-            FetchFailure::new("network", error.to_string())
-        }
-    })?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err(FetchFailure::new(
-            "invalid",
-            "Catalog response exceeds 2 MiB limit",
-        ));
-    }
-    Ok((bytes.to_vec(), None))
+    let bytes =
+        read_capped(response, MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|failure| match failure {
+                ReadFailure::TooLarge(_) => {
+                    FetchFailure::new("invalid", "Catalog response exceeds 2 MiB limit")
+                }
+                ReadFailure::Transport(error) if error.is_timeout() => {
+                    FetchFailure::new("timeout", error.to_string())
+                }
+                ReadFailure::Transport(error) => FetchFailure::new("network", error.to_string()),
+            })?;
+    Ok((bytes, None))
 }
 
 fn local_catalog_path(location: &str) -> Option<PathBuf> {

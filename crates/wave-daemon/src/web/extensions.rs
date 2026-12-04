@@ -63,6 +63,14 @@ struct BatchEntry {
     request: UpdateRequest,
 }
 
+async fn forget_secrets(app: &Shared, keys: &[String]) {
+    for key in keys {
+        if let Err(error) = app.secrets.delete(key).await {
+            eprintln!("WaveOS: não foi possível remover o segredo {key}: {error}");
+        }
+    }
+}
+
 async fn resolve_profile(app: &Shared, explicit: Option<String>) -> Result<String> {
     match explicit {
         Some(id) => Ok(id),
@@ -123,10 +131,8 @@ pub(super) async fn install(
                 input_id,
             )?;
             if let Some(key) = strip_secret_ref(&secret_ref) {
-                if let Err(error) = app.secrets.set(key, trimmed) {
-                    for rollback_key in &stored_keys {
-                        let _ = app.secrets.delete(rollback_key);
-                    }
+                if let Err(error) = app.secrets.set(key, trimmed).await {
+                    forget_secrets(&app, &stored_keys).await;
                     return Err(error.into());
                 }
                 stored_keys.push(key.to_owned());
@@ -139,9 +145,7 @@ pub(super) async fn install(
         match lifecycle::install(&app.root, &app.store, &config.trust, &payload.request).await {
             Ok(result) => result,
             Err(error) => {
-                for key in &stored_keys {
-                    let _ = app.secrets.delete(key);
-                }
+                forget_secrets(&app, &stored_keys).await;
                 return Err(error.into());
             }
         };
@@ -212,7 +216,7 @@ pub(super) async fn delete_input(
     if let Some(entry) = existing.iter().find(|item| item.input_id == input_id)
         && let Some(key) = strip_secret_ref(&entry.value)
     {
-        let _ = app.secrets.delete(key);
+        app.secrets.delete(key).await?;
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -235,13 +239,13 @@ pub(super) async fn set_secret(
     let secret_ref = secret_ref_for(&profile, &name, &input_id)?;
     let key = strip_secret_ref(&secret_ref)
         .ok_or_else(|| Error::Invalid("Invalid secret reference".into()))?;
-    app.secrets.set(key, trimmed)?;
+    app.secrets.set(key, trimmed).await?;
     if let Err(error) = app
         .store
         .set_extension_input(&name, &profile, &input_id, Some(&secret_ref))
         .await
     {
-        let _ = app.secrets.delete(key);
+        forget_secrets(&app, &[key.to_owned()]).await;
         return Err(error.into());
     }
     Ok(Json(json!({"ok": true, "secret_ref": secret_ref})))
@@ -298,7 +302,7 @@ pub(super) async fn oauth_status(
             .as_ref()
             .is_some_and(|auth| auth.method == "oauth")
         {
-            statuses.push(oauth::status(&profile, &name, &server.name, &app.secrets)?);
+            statuses.push(oauth::status(&profile, &name, &server.name, &app.secrets).await?);
         }
     }
     Ok(Json(statuses))
@@ -316,7 +320,7 @@ pub(super) async fn oauth_start(
         .mcp_servers
         .iter()
         .find(|s| s.name == server_name)
-        .ok_or_else(|| Error::Invalid(format!("Unknown MCP server: {server_name}")))?;
+        .ok_or_else(|| Error::NotFound(format!("Unknown MCP server: {server_name}")))?;
     let auth = server
         .auth
         .as_ref()
@@ -344,8 +348,8 @@ pub(super) async fn oauth_disconnect(
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<Value>> {
     let profile = resolve_profile(&app, query.profile_id).await?;
-    let _ = app.store.extension(&name).await?;
-    oauth::disconnect(&profile, &name, &server_name, &app.secrets)?;
+    app.store.extension(&name).await?;
+    oauth::disconnect(&profile, &name, &server_name, &app.secrets).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -438,22 +442,26 @@ pub(super) async fn remove(
     let existing = app.store.extension_inputs(&name, &profile).await?;
     let record = app.store.find_extension(&name).await?;
     let removed_package = lifecycle::remove(&app.root, &app.store, &name, &profile).await?;
-    for entry in existing {
-        if let Some(key) = strip_secret_ref(&entry.value) {
-            let _ = app.secrets.delete(key);
-        }
-    }
+    let mut orphaned: Vec<String> = existing
+        .iter()
+        .filter_map(|entry| strip_secret_ref(&entry.value).map(str::to_owned))
+        .collect();
     if let Some(record) = record {
-        for server in &record.manifest.mcp_servers {
-            if server
-                .auth
-                .as_ref()
-                .is_some_and(|auth| auth.method == "oauth")
-            {
-                let _ = oauth::disconnect(&profile, &name, &server.name, &app.secrets);
-            }
-        }
+        orphaned.extend(
+            record
+                .manifest
+                .mcp_servers
+                .iter()
+                .filter(|server| {
+                    server
+                        .auth
+                        .as_ref()
+                        .is_some_and(|auth| auth.method == "oauth")
+                })
+                .map(|server| oauth::token_key(&profile, &name, &server.name)),
+        );
     }
+    forget_secrets(&app, &orphaned).await;
     Ok(Json(
         json!({"ok": true, "removed_package": removed_package}),
     ))

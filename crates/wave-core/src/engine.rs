@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    config::Config,
+    config::{Config, Transport},
     context::{compact, task_pack_in},
     domain::{Evidence, State, Task},
     process::run_command,
@@ -59,12 +59,15 @@ impl Engine {
         if cancel_path.exists() {
             std::fs::remove_file(&cancel_path)?;
         }
+        self.store.clear_cancel(id);
         let mut redactor = Redactor::for_config(&self.config, &self.store).await?;
         let (result, canceled) = tokio::select! {
             result = self.execute(id, &mut redactor) => (result, false),
             _ = tokio::signal::ctrl_c() => (Err(Error::Invalid("Execution interrupted by signal".into())), false),
-            _ = wait_cancel(&cancel_path) => (Err(Error::Invalid("Cancellation requested".into())), true),
+            _ = self.store.canceled(id) => (Err(Error::Invalid("Cancellation requested".into())), true),
+            _ = wait_cancel_file(&cancel_path) => (Err(Error::Invalid("Cancellation requested".into())), true),
         };
+        self.store.clear_cancel(id);
         if let Err(error) = result {
             self.store.settle_reserved(id).await?;
             let task = self.store.get(id).await?;
@@ -115,13 +118,10 @@ impl Engine {
         } else {
             self.config.model(tier).clone()
         };
-        if model.transport == "acp" && self.config.policy.strict_budget {
+        if model.transport == Transport::Acp && self.config.policy.strict_budget {
             return Err(Error::Invalid("ACP does not guarantee a per-call spending ceiling. Use a bounded API provider, or explicitly set policy.strict_budget=false for advisory ACP execution".into()));
         }
-        let mode = task
-            .mode
-            .as_deref()
-            .unwrap_or(&self.config.workspace.default_mode);
+        let mode = task.mode.unwrap_or(self.config.workspace.default_mode);
         let workspace = Workspace::acquire(&self.root, id, mode).await?;
         for dependency in &task.dependencies {
             let previous = self.store.get(dependency).await?;
@@ -137,11 +137,7 @@ impl Engine {
         task.tier = Some(tier);
         task.workspace = Some(workspace.path.to_string_lossy().into_owned());
         self.store.save(&task).await?;
-        let has_baseline = self.store.events(id).await?.iter().any(|event| {
-            event["kind"] == "evidence"
-                && event["payload"]["phase"] == "before"
-                && event["payload"]["command"] == serde_json::json!(task.verify)
-        });
+        let has_baseline = self.store.has_evidence(id, "before", &task.verify).await?;
         if task.require_red.unwrap_or(self.config.policy.require_red) && !has_baseline {
             let evidence = self.verify(&task, &workspace, "before", redactor).await?;
             if evidence.exit_code == Some(0) {
@@ -181,6 +177,7 @@ impl Engine {
                 &workspace.path,
                 &task,
                 self.config.policy.context_bytes,
+                redactor,
             )?;
             let skills_prompt = extensions.skills_prompt();
             let prompt = format!(
@@ -193,7 +190,7 @@ impl Engine {
                 ));
             }
             let timeout = Duration::from_secs(self.config.policy.timeout_secs);
-            let output = if model.transport == "acp" {
+            let output = if model.transport == Transport::Acp {
                 match self
                     .acp_stream(
                         id,
@@ -321,13 +318,32 @@ impl Engine {
         let (sender, mut updates) = tokio::sync::mpsc::channel(64);
         let operation = wave_acp::run_with_updates(request, sender);
         tokio::pin!(operation);
+        let mut chunks = ChunkBuffer::new(self.config.policy.output_bytes);
         loop {
+            let deadline = chunks.deadline();
             tokio::select! {
-                result=&mut operation=>{
-                    while let Ok(update)=updates.try_recv(){self.persist_update(id,&update,redactor).await.map_err(AcpStreamError::Persistence)?;}
+                result = &mut operation => {
+                    while let Ok(update) = updates.try_recv() {
+                        self.persist_update(id, &update, &mut chunks, redactor)
+                            .await
+                            .map_err(AcpStreamError::Persistence)?;
+                    }
+                    self.flush_chunks(id, &mut chunks, redactor)
+                        .await
+                        .map_err(AcpStreamError::Persistence)?;
                     return result.map_err(AcpStreamError::Agent);
                 },
-                Some(update)=updates.recv()=>self.persist_update(id,&update,redactor).await.map_err(AcpStreamError::Persistence)?,
+                Some(update) = updates.recv() => {
+                    self.persist_update(id, &update, &mut chunks, redactor)
+                        .await
+                        .map_err(AcpStreamError::Persistence)?;
+                },
+                _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
+                    if deadline.is_some() => {
+                    self.flush_chunks(id, &mut chunks, redactor)
+                        .await
+                        .map_err(AcpStreamError::Persistence)?;
+                },
             }
         }
     }
@@ -336,6 +352,7 @@ impl Engine {
         &self,
         id: &str,
         update: &serde_json::Value,
+        chunks: &mut ChunkBuffer,
         redactor: &Redactor,
     ) -> Result<()> {
         let kind = update
@@ -347,10 +364,16 @@ impl Engine {
                 .pointer("/content/text")
                 .and_then(serde_json::Value::as_str)
             {
-                let text = compact(&redactor.redact(text), self.config.policy.output_bytes);
-                self.store.record(id, "agent_chunk", &text).await?;
+                if chunks.would_overflow(text) {
+                    self.flush_chunks(id, chunks, redactor).await?;
+                }
+                chunks.push(text);
+                if chunks.full() {
+                    self.flush_chunks(id, chunks, redactor).await?;
+                }
             }
         } else if matches!(kind, "tool_call" | "tool_call_update") {
+            self.flush_chunks(id, chunks, redactor).await?;
             let title = update
                 .get("title")
                 .and_then(serde_json::Value::as_str)
@@ -358,6 +381,19 @@ impl Engine {
             self.store
                 .record(id, "tool_activity", &compact(&redactor.redact(title), 1000))
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn flush_chunks(
+        &self,
+        id: &str,
+        chunks: &mut ChunkBuffer,
+        redactor: &Redactor,
+    ) -> Result<()> {
+        if let Some(text) = chunks.take() {
+            let text = compact(&redactor.redact(&text), self.config.policy.output_bytes);
+            self.store.record(id, "agent_chunk", &text).await?;
         }
         Ok(())
     }
@@ -403,26 +439,19 @@ impl Engine {
 
     pub async fn recover(&self) -> Result<usize> {
         let mut recovered = 0;
-        for task in self.store.list().await? {
-            if !task.state.active() {
-                continue;
-            }
-            let lock = Lock::acquire(
-                &self
-                    .root
-                    .join(format!(".waveos/locks/task-{}.lock", task.id)),
-            );
+        for id in self.store.active_ids().await? {
+            let lock = Lock::acquire(&self.root.join(format!(".waveos/locks/task-{id}.lock")));
             let Ok(_lock) = lock else {
                 continue;
             };
-            let current = self.store.get(&task.id).await?;
+            let current = self.store.get(&id).await?;
             if !current.state.active() {
                 continue;
             }
-            self.store.settle_reserved(&task.id).await?;
+            self.store.settle_reserved(&id).await?;
             self.store
                 .transition(
-                    &task.id,
+                    &id,
                     State::NeedsYou,
                     Some(
                         "Interrupted execution recovered; inspect workspace before approving"
@@ -436,16 +465,62 @@ impl Engine {
     }
 }
 
+const CROSS_PROCESS_CANCEL_POLL: Duration = Duration::from_millis(250);
+const CHUNK_FLUSH_BYTES: usize = 4096;
+const CHUNK_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+
+struct ChunkBuffer {
+    text: String,
+    limit: usize,
+    started: Option<tokio::time::Instant>,
+}
+
+impl ChunkBuffer {
+    fn new(output_bytes: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit: CHUNK_FLUSH_BYTES.min(output_bytes).max(1),
+            started: None,
+        }
+    }
+
+    fn would_overflow(&self, next: &str) -> bool {
+        !self.text.is_empty() && self.text.len() + next.len() > self.limit
+    }
+
+    fn push(&mut self, text: &str) {
+        if self.text.is_empty() {
+            self.started = Some(tokio::time::Instant::now());
+        }
+        self.text.push_str(text);
+    }
+
+    fn full(&self) -> bool {
+        self.text.len() >= self.limit
+    }
+
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.started.map(|started| started + CHUNK_FLUSH_INTERVAL)
+    }
+
+    fn take(&mut self) -> Option<String> {
+        self.started = None;
+        (!self.text.is_empty()).then(|| std::mem::take(&mut self.text))
+    }
+}
+
 enum AcpStreamError {
     Agent(wave_acp::Error),
     Persistence(Error),
 }
 
-async fn wait_cancel(path: &Path) {
+async fn wait_cancel_file(path: &Path) {
+    let mut interval = tokio::time::interval(CROSS_PROCESS_CANCEL_POLL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        if path.exists() {
+        interval.tick().await;
+        if tokio::fs::try_exists(path).await.unwrap_or(false) {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

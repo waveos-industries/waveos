@@ -3,14 +3,35 @@ use crate::{
     domain::{Evidence, State, Task},
 };
 use sqlx::{
-    Row, SqlitePool,
+    Connection, Row, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use tokio::sync::watch;
 
 #[derive(Clone)]
 pub struct Store {
-    pool: SqlitePool,
+    writer: SqlitePool,
+    reader: SqlitePool,
+    options: SqliteConnectOptions,
+    changes: Arc<watch::Sender<u64>>,
+    cancels: Arc<watch::Sender<BTreeSet<String>>>,
+}
+
+pub struct ChangeProbe {
+    connection: SqliteConnection,
+}
+
+impl ChangeProbe {
+    pub async fn version(&mut self) -> Result<i64> {
+        Ok(sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&mut self.connection)
+            .await?)
+    }
+
+    pub async fn close(self) -> Result<()> {
+        Ok(self.connection.close().await?)
+    }
 }
 
 impl Store {
@@ -22,27 +43,91 @@ impl Store {
             .create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .busy_timeout(Duration::from_secs(5));
-        let pool = SqlitePoolOptions::new()
+        let writer = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect_with(options)
+            .connect_with(options.clone())
             .await?;
-        crate::migrations::apply(&pool).await?;
-        let store = Self { pool };
+        crate::migrations::apply(&writer).await?;
+        let options = options.create_if_missing(false);
+        let reader = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options.clone().read_only(true))
+            .await?;
+        let (changes, _) = watch::channel(0);
+        let (cancels, _) = watch::channel(BTreeSet::new());
+        let store = Self {
+            writer,
+            reader,
+            options,
+            changes: Arc::new(changes),
+            cancels: Arc::new(cancels),
+        };
         store.ensure_local_catalog(root).await?;
         Ok(store)
     }
 
-    pub(crate) fn pool(&self) -> &SqlitePool {
-        &self.pool
+    pub(crate) fn reader(&self) -> &SqlitePool {
+        &self.reader
+    }
+
+    pub(crate) fn writer(&self) -> &SqlitePool {
+        &self.writer
+    }
+
+    pub(crate) fn touch(&self) {
+        self.changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub fn request_cancel(&self, id: &str) {
+        self.cancels.send_modify(|pending| {
+            pending.insert(id.to_owned());
+        });
+    }
+
+    pub fn clear_cancel(&self, id: &str) {
+        self.cancels.send_if_modified(|pending| pending.remove(id));
+    }
+
+    pub async fn canceled(&self, id: &str) {
+        let mut pending = self.cancels.subscribe();
+        if pending
+            .wait_for(|pending| pending.contains(id))
+            .await
+            .is_err()
+        {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    pub async fn change_probe(&self) -> Result<ChangeProbe> {
+        Ok(ChangeProbe {
+            connection: SqliteConnection::connect_with(&self.options.clone().read_only(true))
+                .await?,
+        })
     }
 
     pub async fn documents(&self, kind: &str) -> Result<Vec<serde_json::Value>> {
         sqlx::query("SELECT payload FROM documents WHERE kind = ? ORDER BY key")
             .bind(kind)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.reader)
             .await?
             .into_iter()
             .map(|row| Ok(serde_json::from_str(row.try_get("payload")?)?))
+            .collect()
+    }
+
+    pub async fn keyed_documents(&self, kind: &str) -> Result<Vec<(String, String)>> {
+        sqlx::query("SELECT key, payload FROM documents WHERE kind = ? ORDER BY key")
+            .bind(kind)
+            .fetch_all(&self.reader)
+            .await?
+            .into_iter()
+            .map(|row| Ok((row.try_get("key")?, row.try_get("payload")?)))
             .collect()
     }
 
@@ -50,7 +135,7 @@ impl Store {
         let row = sqlx::query("SELECT payload FROM documents WHERE kind = ? AND key = ?")
             .bind(kind)
             .bind(key)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.reader)
             .await?;
         row.map(|row| Ok(serde_json::from_str(row.try_get("payload")?)?))
             .transpose()
@@ -63,7 +148,16 @@ impl Store {
         value: &serde_json::Value,
     ) -> Result<()> {
         validate_id(key)?;
-        sqlx::query("INSERT INTO documents(kind,key,payload) VALUES(?,?,?) ON CONFLICT(kind,key) DO UPDATE SET payload=excluded.payload").bind(kind).bind(key).bind(serde_json::to_string(value)?).execute(&self.pool).await?;
+        sqlx::query(
+            "INSERT INTO documents(kind, key, payload) VALUES(?, ?, ?) \
+             ON CONFLICT(kind, key) DO UPDATE SET payload = excluded.payload",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(serde_json::to_string(value)?)
+        .execute(&self.writer)
+        .await?;
+        self.touch();
         Ok(())
     }
 
@@ -71,13 +165,15 @@ impl Store {
         sqlx::query("DELETE FROM documents WHERE kind=? AND key=?")
             .bind(kind)
             .bind(key)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
+        self.touch();
         Ok(())
     }
 
     pub async fn close(&self) {
-        self.pool.close().await;
+        self.reader.close().await;
+        self.writer.close().await;
     }
 
     pub async fn insert(&self, task: &Task) -> Result<()> {
@@ -85,13 +181,14 @@ impl Store {
         sqlx::query("INSERT INTO tasks (id, payload) VALUES (?, ?)")
             .bind(&task.id)
             .bind(serde_json::to_string(task)?)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
+        self.touch();
         Ok(())
     }
 
     pub async fn insert_batch(&self, tasks: &[Task]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer.begin().await?;
         for task in tasks {
             validate_id(&task.id)?;
             sqlx::query("INSERT INTO tasks (id, payload) VALUES (?, ?)")
@@ -101,11 +198,12 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
+        self.touch();
         Ok(())
     }
 
     pub async fn delete_task(&self, id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer.begin().await?;
         sqlx::query("DELETE FROM events WHERE task_id=?")
             .bind(id)
             .execute(&mut *tx)
@@ -115,41 +213,62 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.touch();
         Ok(())
     }
 
     pub async fn get(&self, id: &str) -> Result<Task> {
         let row = sqlx::query("SELECT payload FROM tasks WHERE id = ?")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.reader)
             .await?
-            .ok_or_else(|| Error::Invalid(format!("Unknown task: {id}")))?;
+            .ok_or_else(|| Error::NotFound(format!("Unknown task: {id}")))?;
         Ok(serde_json::from_str(row.try_get("payload")?)?)
     }
 
     pub async fn list(&self) -> Result<Vec<Task>> {
         sqlx::query("SELECT payload FROM tasks ORDER BY id")
-            .fetch_all(&self.pool)
+            .fetch_all(&self.reader)
             .await?
             .into_iter()
             .map(|row| Ok(serde_json::from_str(row.try_get("payload")?)?))
             .collect()
     }
 
+    pub async fn any_active(&self) -> Result<bool> {
+        let active: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE json_extract(payload, '$.state') \
+             IN ('Slicing', 'Routing', 'InProgress', 'Verifying'))",
+        )
+        .fetch_one(&self.reader)
+        .await?;
+        Ok(active != 0)
+    }
+
+    pub async fn active_ids(&self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM tasks WHERE json_extract(payload, '$.state') \
+             IN ('Slicing', 'Routing', 'InProgress', 'Verifying') ORDER BY id",
+        )
+        .fetch_all(&self.reader)
+        .await?)
+    }
+
     pub async fn save(&self, task: &Task) -> Result<()> {
         let result = sqlx::query("UPDATE tasks SET payload = ? WHERE id = ?")
             .bind(serde_json::to_string(task)?)
             .bind(&task.id)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         if result.rows_affected() != 1 {
             return Err(Error::Invalid("Task disappeared".into()));
         }
+        self.touch();
         Ok(())
     }
 
     pub async fn transition(&self, id: &str, next: State, reason: Option<String>) -> Result<Task> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.writer.begin().await?;
         let row = sqlx::query("SELECT payload FROM tasks WHERE id = ?")
             .bind(id)
             .fetch_one(&mut *tx)
@@ -157,7 +276,7 @@ impl Store {
         let previous: String = row.try_get("payload")?;
         let mut task: Task = serde_json::from_str(&previous)?;
         if !task.state.can_transition(next) {
-            return Err(Error::Invalid(format!(
+            return Err(Error::Conflict(format!(
                 "Invalid transition {:?} -> {next:?}",
                 task.state
             )));
@@ -180,33 +299,70 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        self.touch();
         Ok(task)
     }
 
     pub async fn reserve(&self, id: &str, cost: u64, tokens: u64) -> Result<()> {
         let cost = i64::try_from(cost).map_err(|_| Error::Invalid("Cost overflow".into()))?;
         let tokens = i64::try_from(tokens).map_err(|_| Error::Invalid("Token overflow".into()))?;
-        let result = sqlx::query("UPDATE tasks SET reserved_cost = ?, reserved_tokens = ? WHERE id = ? AND reserved_cost = 0 AND reserved_tokens = 0 AND json_extract(payload, '$.spent_micros') + ? <= json_extract(payload, '$.cost_ceiling_micros') AND json_extract(payload, '$.used_tokens') + ? <= json_extract(payload, '$.token_budget')").bind(cost).bind(tokens).bind(id).bind(cost).bind(tokens).execute(&self.pool).await?;
+        let result = sqlx::query(
+            "UPDATE tasks SET reserved_cost = ?, reserved_tokens = ? \
+             WHERE id = ? AND reserved_cost = 0 AND reserved_tokens = 0 \
+             AND json_extract(payload, '$.spent_micros') + ? \
+                 <= json_extract(payload, '$.cost_ceiling_micros') \
+             AND json_extract(payload, '$.used_tokens') + ? \
+                 <= json_extract(payload, '$.token_budget')",
+        )
+        .bind(cost)
+        .bind(tokens)
+        .bind(id)
+        .bind(cost)
+        .bind(tokens)
+        .execute(&self.writer)
+        .await?;
         if result.rows_affected() != 1 {
             return Err(Error::Invalid(
                 "Budget exhausted or another call is reserved".into(),
             ));
         }
+        self.touch();
         Ok(())
     }
 
     pub async fn settle(&self, id: &str, cost: u64, tokens: u64) -> Result<()> {
         let cost = i64::try_from(cost).map_err(|_| Error::Invalid("Cost overflow".into()))?;
         let tokens = i64::try_from(tokens).map_err(|_| Error::Invalid("Token overflow".into()))?;
-        let result = sqlx::query("UPDATE tasks SET payload = json_set(payload, '$.spent_micros', json_extract(payload, '$.spent_micros') + ?, '$.used_tokens', json_extract(payload, '$.used_tokens') + ?), reserved_cost = 0, reserved_tokens = 0 WHERE id = ? AND (reserved_tokens > 0 OR reserved_cost > 0)").bind(cost).bind(tokens).bind(id).execute(&self.pool).await?;
+        let result = sqlx::query(
+            "UPDATE tasks SET payload = json_set(payload, \
+                 '$.spent_micros', json_extract(payload, '$.spent_micros') + ?, \
+                 '$.used_tokens', json_extract(payload, '$.used_tokens') + ?), \
+             reserved_cost = 0, reserved_tokens = 0 \
+             WHERE id = ? AND (reserved_tokens > 0 OR reserved_cost > 0)",
+        )
+        .bind(cost)
+        .bind(tokens)
+        .bind(id)
+        .execute(&self.writer)
+        .await?;
         if result.rows_affected() != 1 {
             return Err(Error::Invalid("No active reservation to settle".into()));
         }
+        self.touch();
         Ok(())
     }
 
     pub async fn settle_reserved(&self, id: &str) -> Result<()> {
-        sqlx::query("UPDATE tasks SET payload = json_set(payload, '$.spent_micros', json_extract(payload, '$.spent_micros') + reserved_cost, '$.used_tokens', json_extract(payload, '$.used_tokens') + reserved_tokens), reserved_cost = 0, reserved_tokens = 0 WHERE id = ?").bind(id).execute(&self.pool).await?;
+        sqlx::query(
+            "UPDATE tasks SET payload = json_set(payload, \
+                 '$.spent_micros', json_extract(payload, '$.spent_micros') + reserved_cost, \
+                 '$.used_tokens', json_extract(payload, '$.used_tokens') + reserved_tokens), \
+             reserved_cost = 0, reserved_tokens = 0 WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&self.writer)
+        .await?;
+        self.touch();
         Ok(())
     }
 
@@ -215,7 +371,7 @@ impl Store {
             .bind(id)
             .bind(kind)
             .bind(serde_json::to_string(value)?)
-            .execute(&self.pool)
+            .execute(&self.writer)
             .await?;
         Ok(())
     }
@@ -224,8 +380,36 @@ impl Store {
         self.record(&evidence.task_id, "evidence", evidence).await
     }
 
+    pub async fn has_evidence(&self, id: &str, phase: &str, command: &[String]) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE task_id = ? AND kind = 'evidence' \
+             AND json_extract(payload, '$.phase') = ? \
+             AND json_extract(payload, '$.command') = json(?))",
+        )
+        .bind(id)
+        .bind(phase)
+        .bind(serde_json::to_string(command)?)
+        .fetch_one(&self.reader)
+        .await?)
+    }
+
     pub async fn events(&self, id: &str) -> Result<Vec<serde_json::Value>> {
-        sqlx::query("SELECT seq, kind, payload, created_at FROM events WHERE task_id = ? ORDER BY seq").bind(id).fetch_all(&self.pool).await?.into_iter().map(|row| Ok(serde_json::json!({"seq": row.try_get::<i64,_>("seq")?, "kind": row.try_get::<String,_>("kind")?, "payload": serde_json::from_str::<serde_json::Value>(row.try_get("payload")?)?, "created_at": row.try_get::<String,_>("created_at")?}))).collect()
+        sqlx::query(
+            "SELECT seq, kind, payload, created_at FROM events WHERE task_id = ? ORDER BY seq",
+        )
+        .bind(id)
+        .fetch_all(&self.reader)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(serde_json::json!({
+                "seq": row.try_get::<i64, _>("seq")?,
+                "kind": row.try_get::<String, _>("kind")?,
+                "payload": serde_json::from_str::<serde_json::Value>(row.try_get("payload")?)?,
+                "created_at": row.try_get::<String, _>("created_at")?,
+            }))
+        })
+        .collect()
     }
 }
 
@@ -241,4 +425,84 @@ pub fn validate_id(id: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "Fixture setup errors must fail the test"
+)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_proceed_while_a_write_transaction_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        store
+            .insert(&Task::new("TASK-1".into(), "fixture".into(), 1, 1))
+            .await
+            .unwrap();
+        let mut tx = store.writer().begin_with("BEGIN IMMEDIATE").await.unwrap();
+        sqlx::query("INSERT INTO tasks (id, payload) VALUES ('TASK-2', '{}')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let visible = tokio::time::timeout(Duration::from_secs(2), store.list())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(visible.len(), 1);
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reader_connections_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let attempt =
+            sqlx::query("INSERT INTO documents (kind, key, payload) VALUES ('k', 'v', '{}')")
+                .execute(store.reader())
+                .await;
+        assert!(attempt.is_err());
+    }
+
+    #[tokio::test]
+    async fn snapshot_relevant_writes_notify_subscribers_and_event_appends_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let mut changes = store.subscribe();
+        changes.borrow_and_update();
+        store
+            .record("TASK-1", "agent_chunk", &"text")
+            .await
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
+        store
+            .insert(&Task::new("TASK-1".into(), "fixture".into(), 1, 1))
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        store
+            .put_document("agents", "custom", &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn change_probe_sees_commits_from_other_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let mut probe = store.change_probe().await.unwrap();
+        let before = probe.version().await.unwrap();
+        let other = Store::open(dir.path()).await.unwrap();
+        other
+            .insert(&Task::new("TASK-1".into(), "fixture".into(), 1, 1))
+            .await
+            .unwrap();
+        assert_ne!(probe.version().await.unwrap(), before);
+        probe.close().await.unwrap();
+    }
 }

@@ -7,6 +7,28 @@ pub enum Tier {
     Deep,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceMode {
+    #[default]
+    Branch,
+    Worktree,
+}
+
+impl std::str::FromStr for WorkspaceMode {
+    type Err = crate::Error;
+
+    fn from_str(value: &str) -> crate::Result<Self> {
+        match value {
+            "branch" => Ok(Self::Branch),
+            "worktree" => Ok(Self::Worktree),
+            _ => Err(crate::Error::Invalid(
+                "Mode must be branch or worktree".into(),
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Planned,
@@ -68,7 +90,7 @@ pub struct Task {
     pub dependencies: Vec<String>,
     pub verify: Vec<String>,
     pub tier: Option<Tier>,
-    pub mode: Option<String>,
+    pub mode: Option<WorkspaceMode>,
     pub cost_ceiling_micros: u64,
     pub token_budget: u64,
     pub spent_micros: u64,

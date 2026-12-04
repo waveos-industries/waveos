@@ -105,6 +105,22 @@ pub struct ExtensionView {
     pub missing_required_inputs: Vec<String>,
 }
 
+async fn prune_unreferenced(cache: &Cache, store: &Store) -> Result<usize> {
+    let referenced = store.referenced_roots().await?;
+    cache.prune(referenced).await.map_err(|error| {
+        Error::Invalid(format!(
+            "Removing unused extension packages failed: {error}"
+        ))
+    })
+}
+
+async fn discard(cache: &Cache, store: &Store, error: Error) -> Error {
+    match prune_unreferenced(cache, store).await {
+        Ok(_) => error,
+        Err(cleanup) => Error::Invalid(format!("{error}; {cleanup}")),
+    }
+}
+
 pub async fn preview_install(root: &Path, request: &PreviewRequest) -> Result<PreviewResponse> {
     let cache = Cache::new(root);
     let staged = cache
@@ -139,8 +155,7 @@ pub async fn install(
     let manifest = match load(&staged.path) {
         Ok(manifest) => manifest,
         Err(error) => {
-            let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-            return Err(error);
+            return Err(discard(&cache, store, error).await);
         }
     };
     let review_digest = manifest.review_digest()?;
@@ -151,8 +166,7 @@ pub async fn install(
         request.confirm_review_digest.as_deref(),
         &review_digest,
     ) {
-        let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-        return Err(error);
+        return Err(discard(&cache, store, error).await);
     }
 
     let mut normalized = Vec::with_capacity(request.inputs.len());
@@ -160,8 +174,7 @@ pub async fn install(
         match normalize_input(&manifest, id, value) {
             Ok(input) => normalized.push(input),
             Err(error) => {
-                let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-                return Err(error);
+                return Err(discard(&cache, store, error).await);
             }
         }
     }
@@ -188,11 +201,10 @@ pub async fn install(
     {
         Ok(outcome) => outcome,
         Err(error) => {
-            let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-            return Err(error);
+            return Err(discard(&cache, store, error).await);
         }
     };
-    let _ = cache.prune(&store.referenced_roots().await?);
+    prune_unreferenced(&cache, store).await?;
     let stored = store.extension(&record.name).await?;
     Ok(InstallResult {
         extension: stored,
@@ -217,16 +229,15 @@ pub async fn update(
     let manifest = match load(&staged.path) {
         Ok(manifest) => manifest,
         Err(error) => {
-            let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-            return Err(error);
+            return Err(discard(&cache, store, error).await);
         }
     };
     if manifest.name != previous.name {
-        let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-        return Err(Error::Invalid(format!(
+        let error = Error::Invalid(format!(
             "Update archive declares extension {}, expected {}",
             manifest.name, previous.name
-        )));
+        ));
+        return Err(discard(&cache, store, error).await);
     }
     let review_digest = manifest.review_digest()?;
     if let Err(error) = check_install(
@@ -236,8 +247,7 @@ pub async fn update(
         request.confirm_review_digest.as_deref(),
         &review_digest,
     ) {
-        let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-        return Err(error);
+        return Err(discard(&cache, store, error).await);
     }
 
     let replacement = ExtensionRecord {
@@ -258,11 +268,10 @@ pub async fn update(
     let disabled_profiles = match store.replace_extension(&replacement).await {
         Ok(disabled) => disabled,
         Err(error) => {
-            let _ = cache.prune(&store.referenced_roots().await.unwrap_or_default());
-            return Err(error);
+            return Err(discard(&cache, store, error).await);
         }
     };
-    let _ = cache.prune(&store.referenced_roots().await?);
+    prune_unreferenced(&cache, store).await?;
     Ok(UpdateResult {
         extension: store.extension(name).await?,
         disabled_profiles,
@@ -296,8 +305,7 @@ pub async fn batch_update(
 pub async fn remove(root: &Path, store: &Store, name: &str, profile_id: &str) -> Result<bool> {
     let removed_package = store.detach_extension(name, profile_id).await?;
     if removed_package {
-        let cache = Cache::new(root);
-        let _ = cache.prune(&store.referenced_roots().await?);
+        prune_unreferenced(&Cache::new(root), store).await?;
     }
     Ok(removed_package)
 }

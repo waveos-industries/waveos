@@ -65,7 +65,7 @@ async fn api_budget_is_checked_before_network() {
         .await
         .unwrap();
     let model = wave_core::config::Model {
-        transport: "openai".into(),
+        transport: wave_core::config::Transport::Openai,
         name: "fixture".into(),
         endpoint: "http://127.0.0.1:9/chat/completions".into(),
         input_micros_per_million: 1_000_000,

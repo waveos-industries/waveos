@@ -132,3 +132,49 @@ for line in sys.stdin:
     assert_eq!(list[1]["name"], "remote");
     assert_eq!(list[1]["type"], "http");
 }
+
+#[tokio::test]
+async fn slow_update_consumers_apply_backpressure_instead_of_losing_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("burst.py");
+    std::fs::write(&script, r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  for n in range(200):
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':str(n)+';'}}}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let (sender, mut updates) = tokio::sync::mpsc::channel::<serde_json::Value>(1);
+    let consumer = tokio::spawn(async move {
+        let mut received = Vec::new();
+        while let Some(update) = updates.recv().await {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            received.push(update["content"]["text"].as_str().unwrap().to_owned());
+        }
+        received
+    });
+    wave_acp::run_with_updates(
+        Request {
+            command: &args,
+            cwd: dir.path(),
+            prompt: "test",
+            model: "",
+            approved_tools: &[],
+            mcp_servers: &[],
+            timeout: Duration::from_secs(20),
+            output_limit: 10_000,
+        },
+        sender,
+    )
+    .await
+    .unwrap();
+    let received = consumer.await.unwrap();
+    let expected: Vec<String> = (0..200).map(|n| format!("{n};")).collect();
+    assert_eq!(received, expected);
+}

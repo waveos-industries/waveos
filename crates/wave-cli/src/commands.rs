@@ -13,7 +13,9 @@ use wave_core::{
     engine::Engine,
     ipc,
     planning::{self, Plan},
-    project, router,
+    project,
+    redaction::Redactor,
+    router,
     store::{Store, validate_id},
     workspace::Lock,
 };
@@ -55,6 +57,28 @@ Prices and budgets use integer microdollars (1 USD = 1000000 micros).
 Verification is an argv array. Shell execution requires an explicit sh -c.
 Paid execution requires configuration. ACP defaults to strict-budget refusal.
 "#;
+
+pub async fn error_redactor(raw: Vec<String>) -> Redactor {
+    let root = match Args(raw).option("root") {
+        Ok(Some(root)) => Some(PathBuf::from(root)),
+        Ok(None) => std::env::current_dir().ok(),
+        Err(_) => None,
+    };
+    let Some(config) = root
+        .as_deref()
+        .and_then(|root| Config::load(root).ok().map(|config| (root, config)))
+    else {
+        return Redactor::from_env(["WAVE_API_KEY"]);
+    };
+    let (root, config) = config;
+    if root.join(".waveos/state.db").is_file()
+        && let Ok(store) = Store::open(root).await
+        && let Ok(redactor) = Redactor::for_config(&config, &store).await
+    {
+        return redactor;
+    }
+    Redactor::for_models(&config)
+}
 
 pub async fn execute(raw: Vec<String>) -> Result<()> {
     let mut args = Args(raw);
@@ -204,7 +228,11 @@ async fn task_command(
             args.finish()?;
             let task = store.get(&id).await?;
             if context {
-                println!("{}", task_pack(root, &task, config.policy.context_bytes)?);
+                let redactor = Redactor::for_config(config, store).await?;
+                println!(
+                    "{}",
+                    task_pack(root, &task, config.policy.context_bytes, &redactor)?
+                );
             } else {
                 println!("{}", serde_json::to_string_pretty(&task)?);
             }
@@ -273,8 +301,7 @@ async fn task_command(
                     bail!("Only Planned tasks can change execution options");
                 }
                 if let Some(mode) = mode {
-                    validate_mode(&mode)?;
-                    task.mode = Some(mode);
+                    task.mode = Some(mode.parse()?);
                 }
                 if let Some(tier) = tier {
                     task.tier = Some(parse_tier(&tier)?);
@@ -333,8 +360,7 @@ fn apply_options(task: &mut Task, args: &mut Args) -> Result<()> {
         task.dependencies = dependencies;
     }
     if let Some(mode) = args.option("mode")? {
-        validate_mode(&mode)?;
-        task.mode = Some(mode);
+        task.mode = Some(mode.parse()?);
     }
     if let Some(tier) = args.option("tier")? {
         task.tier = Some(parse_tier(&tier)?);
@@ -372,12 +398,6 @@ fn parse_tier(value: &str) -> Result<Tier> {
         "deep" => Ok(Tier::Deep),
         _ => bail!("Tier must be fast or deep"),
     }
-}
-fn validate_mode(value: &str) -> Result<()> {
-    if !matches!(value, "branch" | "worktree") {
-        bail!("Mode must be branch or worktree");
-    }
-    Ok(())
 }
 
 fn configure(root: &Path, mut args: Args, config: Config) -> Result<()> {
