@@ -23,9 +23,51 @@ function Diff({ task }: { task?: Task }) {
 }
 function Editor({ path, task }: { path: string; task?: Task }) {
   const { data, error } = useResource<{ path: string; content: string; redacted: boolean }>(`file?path=${encodeURIComponent(path)}${task ? `&task=${encodeURIComponent(task.id)}` : ''}`);
-  const [value, setValue] = useState<string | null>(null); const [saved,setSaved]=useState<string|null>(null); const [editing, setEditing] = useState(false); const [busy, setBusy] = useState(false); const [status, setStatus] = useState<string | null>(null);
-  async function save() { setBusy(true); setStatus(null); try { await api('file', 'PUT', { path, content: value ?? data?.content ?? '', task: task?.id }); setSaved(value ?? data?.content ?? ''); setEditing(false); setStatus('Arquivo salvo'); } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); } finally { setBusy(false); } }
-  return <><div className="file-toolbar"><FileCode2 size={15} /><span className="grow mono">{path}</span>{data && !data.redacted && (editing ? <><Button onClick={() => { setEditing(false); setValue(null); }}>Descartar</Button><Button icon={Save} tone="primary" disabled={busy} onClick={() => void save()}>Salvar arquivo</Button></> : <Button icon={Code2} onClick={() => setEditing(true)}>Editar</Button>)}</div><ErrorBox message={error} />{status && <p className="file-status" role="status">{status}</p>}{!data ? !error && <Loading /> : editing ? <textarea className="code-editor" aria-label={`Editar ${path}`} spellCheck={false} value={value ?? saved ?? data.content} onChange={event => setValue(event.target.value)} /> : <pre className="code-view">{(saved ?? data.content).split('\n').map((line, index) => <span className="code-line" key={index}><span className="line-number" aria-hidden="true">{index + 1}</span><span>{line || ' '}</span></span>)}</pre>}{data?.redacted && <div className="error-box">Valores sensíveis foram ocultados. A edição está bloqueada para preservar o arquivo.</div>}</>;
+  const [value, setValue] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const savedContent = saved ?? data?.content ?? '';
+  const content = value ?? savedContent;
+
+  async function save() {
+    setBusy(true);
+    setStatus(null);
+    try {
+      await api('file', 'PUT', { path, content, task: task?.id });
+      setSaved(content);
+      setValue(null);
+      setEditing(false);
+      setStatus('Arquivo salvo');
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function discard() {
+    setEditing(false);
+    setValue(null);
+    setStatus(null);
+  }
+
+  return <>
+    <div className="file-toolbar">
+      <FileCode2 size={15} /><span className="grow mono">{path}</span>
+      {data && !data.redacted && (editing ? <>
+        <Button disabled={busy} onClick={discard}>Descartar</Button>
+        <Button icon={Save} tone="primary" disabled={busy} onClick={() => void save()}>Salvar arquivo</Button>
+      </> : <Button icon={Code2} onClick={() => { setEditing(true); setStatus(null); }}>Editar</Button>)}
+    </div>
+    <ErrorBox message={error} />
+    {status && <p className="file-status" role="status">{status}</p>}
+    {!data ? !error && <Loading /> : editing ?
+      <textarea className="code-editor" aria-label={`Editar ${path}`} spellCheck={false} disabled={busy} value={content} onChange={event => setValue(event.target.value)} /> :
+      <pre className="code-view">{savedContent.split('\n').map((line, index) => <span className="code-line" key={index}><span className="line-number" aria-hidden="true">{index + 1}</span><span>{line || ' '}</span></span>)}</pre>}
+    {data?.redacted && <div className="error-box">Valores sensíveis foram ocultados. A edição está bloqueada para preservar o arquivo.</div>}
+  </>;
 }
 
 export function Terminal({ data }: { data: Snapshot }) {
