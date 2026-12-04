@@ -1,5 +1,4 @@
 use crate::{Error, Result, extensions::manifest::validate_env_name};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -67,6 +66,7 @@ impl SecretStore {
     pub fn system(root: &Path) -> Self {
         #[cfg(target_os = "macos")]
         {
+            use sha2::{Digest, Sha256};
             let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
             let hash = format!(
                 "{:x}",
