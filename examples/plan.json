@@ -1,0 +1,15 @@
+{
+  "prd": "Criar uma função add(a, b) que retorne a soma de dois inteiros. O teste deve detectar a ausência da função antes da implementação.",
+  "specification": "Respeitar as instruções do repositório.\n\n<!-- section: arithmetic -->\nImplementar add com tipos i64 e um teste de soma de inteiros positivos e negativos. Não adicionar comentários no código.",
+  "tasks": [
+    {
+      "id": "TASK-101",
+      "title": "Implementar soma de inteiros",
+      "prompt": "Implementar add(a: i64, b: i64) -> i64 no crate atual. Critérios de aceite: add(2, 3) retorna 5; add(-2, 1) retorna -1; cargo test add passa. Preparar o teste que falha antes de executar esta tarefa.",
+      "sections": ["arithmetic"],
+      "context_files": [],
+      "dependencies": [],
+      "verify": ["cargo", "test", "add"]
+    }
+  ]
+}

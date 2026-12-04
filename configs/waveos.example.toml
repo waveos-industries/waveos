@@ -1,0 +1,32 @@
+[workspace]
+default_mode = "branch"
+
+[policy]
+max_attempts = 3
+timeout_secs = 300
+context_bytes = 64000
+output_bytes = 16000
+cost_ceiling_micros = 500000
+token_budget = 15000
+require_red = true
+strict_budget = true
+
+[models.fast]
+transport = "acp"
+name = ""
+command = []
+endpoint = ""
+api_key_env = "WAVE_API_KEY"
+input_micros_per_million = 0
+output_micros_per_million = 0
+max_output_tokens = 4096
+
+[models.deep]
+transport = "acp"
+name = ""
+command = []
+endpoint = ""
+api_key_env = "WAVE_API_KEY"
+input_micros_per_million = 0
+output_micros_per_million = 0
+max_output_tokens = 4096

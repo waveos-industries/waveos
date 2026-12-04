@@ -1,0 +1,78 @@
+#![expect(
+    clippy::unwrap_used,
+    reason = "Fixture setup errors must fail the test"
+)]
+
+use std::time::Duration;
+use wave_acp::{Request, run};
+
+#[tokio::test]
+async fn performs_initialize_new_and_prompt_handshake() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("agent.py");
+    std::fs::write(&script, r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ m=r.get('method')
+ if m=='initialize': v={'protocolVersion':1,'agentCapabilities':{}}
+ elif m=='session/new': v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'done'}}}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else: v={}
+ if 'id' in r: print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let result = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.output, "done");
+}
+
+#[tokio::test]
+async fn tool_approval_survives_ephemeral_call_ids_and_is_used_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("permission.py");
+    std::fs::write(&script,r#"import sys,json,time,pathlib
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':'s1','toolCall':{'toolCallId':str(time.time_ns()),'title':'write result','kind':'edit','rawInput':{'path':'result.txt','content':'done'}},'options':[{'optionId':'once','kind':'allow_once','name':'Allow once'}]}}),flush=True)
+  approval=json.loads(sys.stdin.readline())
+  if approval.get('result',{}).get('outcome',{}).get('outcome')=='selected':pathlib.Path('result.txt').write_text('done')
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let request = |approved_tools| Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools,
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+    };
+    let error = run(request(&[])).await.err().unwrap();
+    let hash = match error {
+        wave_acp::Error::Permission { hash, .. } => hash,
+        other => panic!("{other}"),
+    };
+    assert!(!dir.path().join("result.txt").exists());
+    run(request(&[hash])).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("result.txt")).unwrap(),
+        "done"
+    );
+}

@@ -1,0 +1,9 @@
+{
+  "name": "waveos",
+  "private": true,
+  "scripts": {
+    "dev": "cargo run -p wave-cli -- ui --port 4321",
+    "build:web": "bun run --cwd web build",
+    "typecheck": "bun run --cwd web typecheck"
+  }
+}
