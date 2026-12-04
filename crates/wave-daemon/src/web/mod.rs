@@ -1,5 +1,8 @@
 mod catalog;
+mod extensions;
 mod files;
+mod marketplace;
+mod profiles;
 mod tasks;
 mod terminal;
 
@@ -115,6 +118,49 @@ fn routes(app: Shared) -> Router {
         )
         .route("/api/plans", post(catalog::plan))
         .route("/api/recover", post(tasks::recover))
+        .route("/api/profiles", get(profiles::list).post(profiles::create))
+        .route(
+            "/api/profiles/{id}",
+            put(profiles::rename).delete(profiles::remove),
+        )
+        .route("/api/profiles/{id}/activate", post(profiles::activate))
+        .route(
+            "/api/extensions",
+            get(extensions::list).post(extensions::install),
+        )
+        .route("/api/extensions/preview-install", post(extensions::preview))
+        .route("/api/extensions/update", post(extensions::batch_update))
+        .route(
+            "/api/extensions/{name}",
+            put(extensions::update).delete(extensions::remove),
+        )
+        .route(
+            "/api/extensions/{name}/enablement",
+            put(extensions::enablement),
+        )
+        .route(
+            "/api/extensions/{name}/inputs/{input_id}",
+            put(extensions::set_input).delete(extensions::delete_input),
+        )
+        .route("/api/marketplace", get(marketplace::browse))
+        .route("/api/marketplace/sections", get(marketplace::sections))
+        .route(
+            "/api/marketplace/entries/{source}/{entry_id}",
+            get(marketplace::entry),
+        )
+        .route("/api/marketplace/refresh", post(marketplace::refresh))
+        .route(
+            "/api/marketplace/sources",
+            get(marketplace::list_sources).post(marketplace::add_source),
+        )
+        .route(
+            "/api/marketplace/sources/{name}",
+            axum::routing::patch(marketplace::toggle_source).delete(marketplace::remove_source),
+        )
+        .route(
+            "/api/marketplace/sources/{name}/refresh",
+            post(marketplace::refresh_source),
+        )
         .route("/api/files", get(files::list))
         .route("/api/file", get(files::read).put(files::write))
         .route("/api/diff", get(files::diff))
@@ -186,8 +232,13 @@ async fn snapshot_value(app: &Shared) -> Result<Value> {
     let agents = app.store.documents("agents").await?;
     let history = app.store.documents("terminal").await?;
     let schedules = app.store.documents("schedules").await?;
+    let profiles = app.store.profiles().await?;
+    let active_profile = app.store.active_profile().await?;
+    let extensions =
+        wave_core::extensions::lifecycle::list_views(&app.store, &active_profile.id).await?;
+    let marketplace_sources = app.store.marketplace_sources().await?;
     Ok(
-        json!({"version":env!("CARGO_PKG_VERSION"),"project":{"name":app.root.file_name().and_then(|s|s.to_str()).unwrap_or("Projeto"),"path":app.root},"tasks":app.store.list().await?,"config":config,"agents":agents,"terminal":{"active":app.terminal_active.load(std::sync::atomic::Ordering::Acquire),"history":history},"schedules":schedules}),
+        json!({"version":env!("CARGO_PKG_VERSION"),"project":{"name":app.root.file_name().and_then(|s|s.to_str()).unwrap_or("Projeto"),"path":app.root},"tasks":app.store.list().await?,"config":config,"agents":agents,"terminal":{"active":app.terminal_active.load(std::sync::atomic::Ordering::Acquire),"history":history},"schedules":schedules,"profiles":profiles,"active_profile":active_profile.id,"extensions":extensions,"marketplace_sources":marketplace_sources}),
     )
 }
 

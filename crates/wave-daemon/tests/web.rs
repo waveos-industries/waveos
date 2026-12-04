@@ -242,3 +242,239 @@ async fn pausing_a_schedule_preserves_its_current_budget_and_run_count() {
     assert_eq!(value["runs"], 2);
     assert_eq!(value["enabled"], false);
 }
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:4321");
+    if method != "GET" {
+        builder = builder.header("x-waveos-client", "web");
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            builder
+                .header("content-type", "application/json")
+                .body(body.map_or_else(Body::empty, |text| Body::from(text.to_owned())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, value)
+}
+
+#[tokio::test]
+async fn profile_api_covers_the_full_lifecycle() {
+    let (_root, app) = app().await;
+    let (status, snapshot) = call(&app, "GET", "/api/snapshot", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snapshot["active_profile"], "default");
+    assert_eq!(snapshot["profiles"].as_array().unwrap().len(), 1);
+
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/api/profiles",
+        Some(r#"{"id":"work","name":"Work"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["id"], "work");
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/profiles",
+        Some(r#"{"id":"other","name":"work"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, renamed) = call(
+        &app,
+        "PUT",
+        "/api/profiles/work",
+        Some(r#"{"name":"Office"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed["name"], "Office");
+
+    let (status, activated) = call(&app, "POST", "/api/profiles/work/activate", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(activated["active"], true);
+    let (_, snapshot) = call(&app, "GET", "/api/snapshot", None).await;
+    assert_eq!(snapshot["active_profile"], "work");
+
+    let (status, _) = call(&app, "DELETE", "/api/profiles/work", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    call(&app, "POST", "/api/profiles/default/activate", None).await;
+    let (status, _) = call(&app, "DELETE", "/api/profiles/work", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, list) = call(&app, "GET", "/api/profiles", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn profile_mutations_require_the_client_header() {
+    let (_root, app) = app().await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/profiles")
+                .header("host", "127.0.0.1:4321")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"id":"work","name":"Work"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn extension_and_marketplace_http_apis_work_end_to_end() {
+    let (_root, app) = app().await;
+    let ext_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ext_dir.path().join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(ext_dir.path().join("skills/helper")).unwrap();
+    std::fs::write(
+        ext_dir.path().join("skills/helper/SKILL.md"),
+        "# Helper\nHelpful skill.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ext_dir.path().join(".claude-plugin/plugin.json"),
+        serde_json::json!({
+            "name": "http-ext",
+            "version": "1.0.0",
+            "description": "HTTP API test extension",
+            "mcpServers": {
+                "local": {
+                    "command": "echo",
+                    "args": ["ok"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let catalog_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(catalog_dir.path().join("v3")).unwrap();
+    std::fs::write(
+        catalog_dir.path().join("v3/extensions.json"),
+        serde_json::json!({
+            "manifest_version": 3,
+            "entries": [
+                {
+                    "entry_id": "http-ext",
+                    "name": "HTTP Ext",
+                    "description": "Test catalog item",
+                    "version": "1.0.0",
+                    "tier": "official",
+                    "artifact_url": ext_dir.path().to_string_lossy(),
+                    "x-compozy": {"category": "tools", "featured": true}
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let src_body = serde_json::json!({
+        "name": "local-cat",
+        "location": format!("file://{}", catalog_dir.path().display()),
+        "kind": "custom",
+        "enabled": true
+    })
+    .to_string();
+
+    let (status, dry) = call(
+        &app,
+        "POST",
+        "/api/marketplace/sources?dry_run=true",
+        Some(&src_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(dry["entries"], 1);
+
+    let (status, _) = call(&app, "POST", "/api/marketplace/sources", Some(&src_body)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, sections) = call(&app, "GET", "/api/marketplace/sections", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sections["sections"][0]["id"], "featured");
+
+    let (status, entry) = call(
+        &app,
+        "GET",
+        "/api/marketplace/entries/local-cat/http-ext",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let artifact = entry["payload"]["artifact_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, preview) = call(
+        &app,
+        "POST",
+        "/api/extensions/preview-install",
+        Some(&serde_json::json!({"source": artifact, "tier": "official"}).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let review_digest = preview["review_digest"].as_str().unwrap().to_owned();
+
+    let (status, installed) = call(
+        &app,
+        "POST",
+        "/api/extensions",
+        Some(
+            &serde_json::json!({
+                "source": artifact,
+                "tier": "official",
+                "origin_source": "local-cat",
+                "origin_entry": "http-ext",
+                "confirm_review_digest": review_digest,
+                "enabled": true
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(installed["extension"]["name"], "http-ext");
+
+    let (status, list) = call(&app, "GET", "/api/extensions", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["enabled_for_active"], true);
+
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/extensions/http-ext/enablement",
+        Some(r#"{"enabled":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, removed) = call(&app, "DELETE", "/api/extensions/http-ext", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(removed["removed_package"], true);
+}
