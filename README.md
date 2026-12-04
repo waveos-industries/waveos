@@ -1,37 +1,227 @@
 # WaveOS
 
-Controlador local de agentes em Rust, baseado funcionalmente no CompozyOS e nas mudanças de `docs/proposta.md`. O código em `../compozy` foi usado somente para leitura.
+**A local-first control plane for AI coding agents, built in Rust.**
 
-Esta implementação cobre o ciclo de tarefas descrito na proposta: planejamento, contexto por referências, roteamento, execução, orçamento, verificação, aprovação e entrega para revisão. Não representa uma migração integral de todos os recursos e integrações do repositório CompozyOS.
+WaveOS gives you a single, structured workspace to plan, route, execute, verify, and review AI-assisted software tasks—without babysitting scattered terminal windows or burning tokens on unbounded loops. It combines a lightweight Rust daemon, SQLite state persistence, a local Web UI embedded in the binary, and a full CLI.
 
-## Interface gráfica
+## Why WaveOS?
 
-Na raiz do repositório, compile e abra o aplicativo:
+Running coding agents ad hoc across terminals creates two recurring problems: operational chaos (conflicting edits, opaque progress, lost context) and runaway token spend (re-reading entire specs and using frontier models for mechanical tasks).
+
+WaveOS addresses both with explicit engineering controls:
+
+- **Local-First Control Plane:** A single Rust binary (`wave`) runs the backend, SQLite store, SSE event stream, and embedded React 19 interface locally on `127.0.0.1:4321`.
+- **Two-Tier Model Routing:** Separates `fast` and `deep` model tiers in `waveos.toml`. Mechanical tasks (summaries, formatting, status) route to `fast`; implementation and investigation default to `deep`.
+- **OpenAI-Compatible & ACP v1 Executors:** Connect any OpenAI-compatible Chat Completions endpoint or any Agent Client Protocol (ACP v1) agent/adapter (such as Codex or Claude Code).
+- **Atomic Budget Governance:** Reserves conservative input/output token and microdollar budgets in SQLite before HTTP execution, enforces retry caps, and pauses for human approval (`NeedsYou`) on policy or budget boundaries.
+- **Evidence-Driven Verification:** Every task requires an explicit `argv` verification command. By default, verification must fail before implementation and pass after, recording exit codes, bounded output, and SHA-256 repository fingerprints.
+- **Deterministic Context Slicing:** Pulls only referenced `<!-- section: name -->` blocks from `.waveos/spec.md`, root `AGENTS.md`, and explicitly selected files—failing fast instead of silently truncating.
+- **Flexible Workspaces:** Run tasks directly on the current `branch` with an exclusive writer lock, or isolate parallel work in Git `worktree` checkouts (`.waveos/worktrees/<TASK-ID>`).
+- **Profiles, Extensions & Marketplace:** Isolate configurations across profiles, install `agent-plugin` packages (skills + MCP servers) with SHA-256 content-addressed caching and trust gates, and browse/refresh offline-capable marketplace catalogs.
+- **Automations & Recovery:** Schedule recurring tasks with per-run budgets and recover interrupted executions safely into `NeedsYou`.
+
+## Quick Start
+
+### Prerequisites
+
+- **Rust 1.89+** and Cargo
+- **Git**
+- **macOS or Linux**
+
+*(Node.js / Bun are only needed if you modify the frontend; the compiled `wave` binary already embeds all UI assets.)*
+
+### Build & Launch the Web UI
 
 ```sh
 cargo build --workspace --release --locked
 ./target/release/wave ui --open
 ```
 
-Acesse `http://127.0.0.1:4321`. O comando inicia a interface e o backend Rust no mesmo processo. Os arquivos React/CSS já estão embutidos no binário; Bun e Node não são necessários para usar o aplicativo compilado.
+Open `http://127.0.0.1:4321`. The UI provides:
 
-A interface tem dock, abas persistidas, divisão de painéis, busca por comandos e tarefas, temas claro/escuro, visão geral, sessões em kanban/lista, conversa e atividade dos agentes, contexto e evidências, criação/edição/aprovação/cancelamento de tarefas, agentes padrão e perfis personalizados, automações, workspaces, explorador e editor de arquivos, diff, terminal de comandos, consumo e configurações. Os controles operam sobre o estado real no SQLite.
+- Dock, persisted tabs, split panes, command/task palette, and light/dark themes
+- Overview, Kanban/list sessions, agent conversation & activity timeline
+- Context viewer, verification evidence, task creation/editing/approval/archival
+- Default agents, custom profiles, extensions & marketplace browser
+- Automations, workspace file explorer/editor, diff viewer, command terminal, usage tracking, and settings
 
-Use os modelos prontos de adaptadores ACP de Codex e Claude Code na configuração de um agente, ou informe seu próprio comando. Eles usam os mesmos pacotes de adaptador referenciados pelo CompozyOS e podem ser baixados por npx na execução. A CLI nativa precisa estar instalada e autenticada. Não é necessário informar credenciais na interface. O modo de orçamento estrito continua recusando ACP até ser explicitamente desativado nas configurações.
-
-Para trabalhar em outro repositório, inicie uma instância apontando para ele. Projetos sem configuração são inicializados pelo comando:
+To run against a different repository:
 
 ```sh
-/caminho/waveos/target/release/wave --root /caminho/do/projeto ui --port 4322 --open
+/path/to/waveos/target/release/wave --root /path/to/project ui --port 4322 --open
 ```
 
-O terminal executa comandos shell com timeout, interrupção e histórico local; não é um emulador PTY interativo. O editor recusa arquivos privados e bloqueia escrita concorrente com o agente do workspace. O arquivamento de tarefas preserva arquivos, evidências e contabilidade e pode ser desfeito.
+### Run from the CLI
 
-As automações usam uma tarefa como modelo, intervalo, limite de execuções e reserva financeira. Só executam enquanto `wave ui` estiver ativo. Cada repetição recebe uma tarefa própria, com evidências e orçamento. Não iniciar por falta de capacidade devolve a reserva da automação.
+```sh
+# Initialize WaveOS in your target Git repository
+wave init
 
-A interface é web local. Empacotamento desktop nativo, marketplace de extensões, integrações corporativas e gerenciamento de múltiplos desktops/projetos em um único processo do CompozyOS não foram portados. Não há alegação de paridade integral com o repositório de referência.
+# Add a task with an explicit verification command and context file
+wave task add "Implement the requested behavior" \
+  --id TASK-1 \
+  --verify '["cargo","test","behavior"]' \
+  --context src/lib.rs
 
-Para desenvolver a interface:
+# Inspect the resolved context pack
+wave task show TASK-1 --context
+
+# Execute the task and check status
+wave task run TASK-1
+wave status
+```
+
+> Configure an executor before running `wave task run`. The initial setup never triggers paid API calls.
+
+## Executors & Model Routing
+
+`fast` and `deep` tiers are configured independently in `waveos.toml`. Unknown task types default to `deep`, and `--tier fast|deep` overrides routing on any command.
+
+### OpenAI-Compatible HTTP Transport
+
+Uses a Chat Completions endpoint with JSON output, `max_tokens`, and usage accounting. Prices are configured in **integer microdollars per million tokens** (`1 USD = 1,000,000 micros`). API keys are always read from the environment variable named in `api_key_env`, never stored in TOML.
+
+```sh
+wave config set models.deep.transport openai
+wave config set models.deep.name 'your-provider-model'
+wave config set models.deep.endpoint 'https://your-provider.example/v1/chat/completions'
+wave config set models.deep.max_output_tokens 2048
+```
+
+Zeroed prices are rejected before execution. File writes are pre-validated to block writes outside the workspace, protected paths, and symlink escapes.
+
+### ACP v1 Transport
+
+Spawns a configured ACP v1 agent or adapter, negotiates capabilities, injects enabled profile MCP servers into `session/new`, and streams prompts. Ready-to-use presets for Codex and Claude Code ACP adapters are available in the UI (your native CLI must already be installed and authenticated).
+
+```sh
+wave config set models.deep.transport acp
+wave config set models.deep.command '["/absolute/path/to/acp-agent"]'
+```
+
+Because ACP does not provide a universal per-call spend cap, `policy.strict_budget = true` refuses ACP by default. To enable ACP with advisory accounting:
+
+```sh
+wave config set policy.strict_budget false
+```
+
+Permission requests pause the task in `NeedsYou`. Approvals are bound by a one-time hash of the action and workspace.
+
+## Budgets, Verification & Approvals
+
+- **Atomic Reservations:** HTTP executions reserve a conservative token and cost estimate in SQLite before sending a request, settling actual usage afterward. `wave budget` reports recorded spend and limits.
+- **Verification Gate:** Commands run as explicit `argv` arrays (no implicit shell; pass `sh -c` explicitly if needed). Set `policy.require_red = false` for documentation or refactoring tasks where tests already pass.
+- **Human-in-the-Loop (`NeedsYou`):** Failures, timeouts, missing context, insufficient budget, or permission prompts transition tasks to `NeedsYou` (default cap: 3 attempts per approval cycle).
+
+```sh
+wave task events TASK-1
+wave approve TASK-1
+wave approve TASK-1 --permission DISPLAYED_HASH
+wave approve TASK-1 --extra-micros 500000 --extra-tokens 10000
+wave task run TASK-1
+```
+
+## Planning, Context & Workspaces
+
+Generate a structured plan with `wave plan "objective"` (using the `deep` HTTP tier) or import one offline without calling an LLM:
+
+```sh
+wave plan --from examples/plan.json
+wave task show TASK-101
+wave task set TASK-101 --context src/lib.rs
+wave approve TASK-101
+wave task run TASK-101
+```
+
+SQLite (`.waveos/state.db`) is the source of truth; `.waveos/tasks/_tasks.md` and `.waveos/memory/*.md` are regenerable Markdown projections.
+
+- **`branch` mode:** Runs in the current checkout under an exclusive writer lock (no automatic stashing).
+- **`worktree` mode:** Creates `.waveos/worktrees/<TASK-ID>` on branch `waveos/<TASK-ID>`:
+
+```sh
+wave task run TASK-1 --mode worktree
+```
+
+Worktrees isolate files (not network, ports, or host credentials) and are preserved for manual review. WaveOS never auto-commits, merges, or pushes.
+
+## Profiles, Extensions & Marketplace
+
+Manage isolated profiles, install `agent-plugin` extensions (skills + MCP servers), and query marketplace feeds from the UI or CLI:
+
+```sh
+# Profiles
+wave profile list
+wave profile create work "Work Profile"
+wave profile use work
+
+# Extensions
+wave extension list
+wave extension preview <source>
+wave extension install <source>
+wave extension enable <name>
+wave extension disable <name>
+
+# Marketplace
+wave marketplace search <query>
+wave marketplace info <id>
+wave marketplace refresh
+wave marketplace sources list
+```
+
+Extensions are verified against a SHA-256 content-addressed cache and trust gate (`official` / `community` vs `unverified`, blocked by default unless explicitly opted in via `waveos.toml`). Secret inputs bind to environment variable names (`secret_env`) and are never persisted in plaintext.
+
+## Daemon & TUI Board
+
+```sh
+wave daemon start
+wave task run TASK-1 --daemon
+wave daemon status
+wave task cancel TASK-1
+wave daemon stop
+
+# Live ANSI board (or single snapshot)
+wave board
+wave board --once
+```
+
+The daemon listens on `.waveos/daemon.sock` (user-scoped permissions). In environments that restrict Unix sockets, run the daemon over newline-delimited JSON on stdio:
+
+```sh
+printf '%s\n' '{"method":"ping"}' '{"method":"status"}' '{"method":"shutdown"}' | ./target/release/wave-daemon --root /path/to/repo --stdio
+```
+
+Use `wave recover` after an unexpected interruption to move abandoned runs to `NeedsYou`.
+
+## Architecture
+
+| Crate / Directory | Responsibility |
+| --- | --- |
+| `crates/wave-core` | Domain model, SQLite store & migrations, model router, context slicer, engine, workspace locking, profiles, extensions runtime, marketplace catalog |
+| `crates/wave-acp` | Agent Client Protocol (ACP v1) JSON-RPC client and MCP server injection |
+| `crates/wave-daemon` | Local daemon (Unix socket & stdio), Axum HTTP API, SSE event stream, embedded UI assets |
+| `crates/wave-cli` | `wave` binary and ANSI TUI board |
+| `web/` | React 19 + React Compiler TypeScript frontend (bundled into `crates/wave-daemon/assets`) |
+
+The Rust workspace forbids `unsafe` code (`unsafe_code = "forbid"`) and denies `unwrap_used` / `expect_used` via Clippy.
+
+## Development & Verification
+
+### Rust
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+```
+
+To run the Unix socket integration test in environments that allow binding local sockets:
+
+```sh
+cargo test -p wave-daemon --test ipc -- --ignored
+```
+
+### Frontend
 
 ```sh
 cd web
@@ -43,152 +233,8 @@ cd ..
 cargo build --workspace --release --locked
 ```
 
-O build usa React 19 e React Compiler e grava os assets embutidos em `crates/wave-daemon/assets`. Recompile o Rust após modificar esses assets. `pnpm dev` na raiz inicia a versão de desenvolvimento em `127.0.0.1:4321`.
+`bun run build` writes the embedded assets to `crates/wave-daemon/assets`; rebuild the Rust workspace afterward so the binary serves the updated UI.
 
-## Executar
+## License
 
-Requisitos: Rust 1.89 ou superior, Cargo, Git e macOS ou Linux. Python 3 é usado exclusivamente pelos agentes de teste. As versões resolvidas estão em `Cargo.lock`.
-
-```sh
-cargo build --workspace --locked
-./target/debug/wave --help
-./target/debug/wave --version
-```
-
-No repositório em que os agentes trabalharão:
-
-```sh
-/caminho/waveos/target/debug/wave init
-/caminho/waveos/target/debug/wave task add "Implementar o comportamento descrito" --id TASK-1 --verify '["cargo","test","comportamento"]' --context src/lib.rs
-/caminho/waveos/target/debug/wave task show TASK-1 --context
-/caminho/waveos/target/debug/wave task run TASK-1
-/caminho/waveos/target/debug/wave status
-```
-
-Configure um executor antes de `task run`. A configuração inicial não dispara chamadas pagas. `--root /caminho/repo` permite executar a CLI de outro diretório.
-
-## Executores e roteamento
-
-Os tiers `fast` e `deep` têm configurações independentes em `waveos.toml`. As regras conservadoras encaminham implementação e investigação para `deep`; status, resumo e formatação podem usar `fast`. Tarefas desconhecidas usam `deep`. `--tier fast|deep` sobrescreve a decisão.
-
-O transporte `openai` usa um endpoint compatível com Chat Completions, resposta JSON, `max_tokens` e contagem de uso. Configure `name`, `endpoint`, preços e `max_output_tokens`. O endpoint completo deve terminar na rota de completions do seu provedor. Os preços são microdólares por milhão de tokens; 1 USD equivale a 1.000.000 de microdólares. Credenciais são lidas pela variável indicada em `api_key_env`, nunca pelo TOML. Defina essa variável pelo seu gerenciador de segredos ou ambiente da sessão.
-
-```sh
-wave config set models.deep.transport openai
-wave config set models.deep.name 'modelo-disponivel-no-seu-provedor'
-wave config set models.deep.endpoint 'https://seu-provedor.example/v1/chat/completions'
-wave config set models.deep.max_output_tokens 2048
-```
-
-Configure os preços reais antes de executar. Preços zerados são recusados. Não há preços nem modelos comerciais presumidos. Esse transporte recebe os arquivos selecionados em `--context` e devolve arquivos completos em JSON; não oferece um loop geral de ferramentas. Escritas fora do workspace, em caminhos protegidos ou através de symlinks são recusadas. A aplicação faz pré-validação do conjunto de caminhos e restaura arquivos anteriores caso uma escrita falhe; ela não é uma transação atômica contra desligamento abrupto do sistema.
-
-O transporte `acp` inicia o comando configurado, negocia ACP v1, cria uma sessão, seleciona o modelo quando o agente anuncia essa capacidade e envia o prompt. Use um agente ou adaptador que efetivamente implemente ACP; uma CLI arbitrária não passa a suportar o protocolo por receber uma flag. A autenticação do agente deve estar preparada no ambiente. Pedidos de permissão levam a tarefa a `NeedsYou`; a aprovação identifica a ação e o workspace por hash e vale uma vez.
-
-```sh
-wave config set models.deep.transport acp
-wave config set models.deep.command '["/caminho/absoluto/do/agente-acp"]'
-```
-
-ACP não oferece uma garantia universal de teto financeiro por chamada. Com `policy.strict_budget = true`, esse transporte é recusado. Para usá-lo, aceite explicitamente a contabilidade consultiva:
-
-```sh
-wave config set policy.strict_budget false
-```
-
-O consumo ACP fica identificado como indisponível; não é apresentado como gasto zero medido. Nesse modo, limites financeiros e de tokens não podem ser garantidos pelo WaveOS. Timeout e limite de tentativas continuam aplicados.
-
-## Orçamento e evidências
-
-O executor HTTP reserva no SQLite uma estimativa conservadora de input por bytes mais margem e o máximo de output antes de enviar a chamada. A reserva é atômica por tarefa e inclui tokens e custo. A garantia depende de preços corretos e de um provedor que respeite o limite de saída e informe o uso completo. Uso desconhecido após envio retém a reserva como gasto conservador. Erros de requisição conhecidos liberam a reserva; respostas incompletas com uso conhecido registram esse uso. Divergências do provedor interrompem a tarefa para revisão.
-
-`wave budget` informa consumo registrado e limites; não inventa economia percentual sem uma linha de base medida.
-
-Cada tarefa precisa de um comando de verificação em formato argv. Não existe execução implícita em shell; para isso é necessário fornecer explicitamente `sh -c`. Por padrão, a verificação deve falhar antes da implementação e passar depois. Para documentação ou uma refatoração que preserve os testes, configure conscientemente `policy.require_red = false`.
-
-O portão registra comando, diretório, código de saída, output limitado e SHA-256 dos arquivos do repositório. Se a própria verificação alterar esses arquivos, a tarefa exige revisão. Artefatos de build devem estar no `.gitignore` do projeto. Um teste com saída zero não substitui critérios de aceite e revisão do código.
-
-Há no máximo três tentativas por ciclo de aprovação, configuráveis. Falhas, timeout, contexto ausente, orçamento insuficiente e permissões vão para `NeedsYou`. `approve` reabre um ciclo; orçamento só aumenta mediante `--extra-micros` ou `--extra-tokens` explícitos.
-
-```sh
-wave task events TASK-1
-wave approve TASK-1
-wave approve TASK-1 --permission HASH_EXIBIDO
-wave approve TASK-1 --extra-micros 500000 --extra-tokens 10000
-wave task run TASK-1
-```
-
-## Planejamento e contexto
-
-`wave plan "objetivo"` usa o tier `deep` via HTTP e contabiliza o planejamento como uma tarefa própria. Também é possível importar `examples/plan.json` com `wave plan --from arquivo.json`, sem chamada LLM. O plano precisa de PRD, especificação, comandos de verificação e grafo acíclico de dependências. Um plano existente deve ser preservado ou arquivado antes de importar outro.
-
-As tarefas de um plano entram em `NeedsYou` para revisão dos comandos antes da primeira execução. Planos gerados pelo modelo não podem selecionar arquivos locais; adicione arquivos revisados com `task set --context`.
-
-```sh
-wave plan --from examples/plan.json
-wave task show TASK-101
-wave task set TASK-101 --context src/lib.rs
-wave approve TASK-101
-wave task run TASK-101
-```
-
-O fatiamento inicial é determinístico, sem embeddings ou RAG: usa `<!-- section: nome -->` em `.waveos/spec.md`, preserva o preâmbulo e inclui somente seções referenciadas. `AGENTS.md` da raiz é incluído integralmente. Arquivos explicitamente selecionados são relidos do workspace em cada tentativa. Contexto obrigatório que exceda o limite causa parada, sem truncamento silencioso.
-
-SQLite é a fonte de verdade. `.waveos/tasks/_tasks.md` e `.waveos/memory/*.md` são projeções regeneráveis. A memória usa resumos já produzidos e evidências persistidas; atualizações mecânicas não gastam uma chamada adicional de modelo.
-
-## Workspaces
-
-`branch` executa no checkout atual com um lock exclusivo. Não há stash automático. `worktree` cria `.waveos/worktrees/TASK-ID` na branch `waveos/TASK-ID` e exige um `HEAD` inicial. Worktrees isolam arquivos; não isolam rede, portas, bancos ou credenciais do processo. Comandos e agentes configurados são executores locais de confiança, não um sandbox de código hostil.
-
-```sh
-wave task run TASK-1 --mode worktree
-```
-
-Uma tarefa dependente exige a predecessora em `Done`. Se os workspaces forem diferentes, o trabalho anterior precisa estar commitado e integrado ao workspace seguinte. Caso contrário, o WaveOS pede intervenção. Não há merge, commit ou publicação automáticos. As worktrees são preservadas para revisão; não são removidas automaticamente.
-
-## Daemon e board
-
-```sh
-cargo build --workspace --locked
-wave daemon start
-wave task run TASK-1 --daemon
-wave daemon status
-wave task cancel TASK-1
-wave daemon stop
-wave board
-wave board --once
-```
-
-O daemon usa `.waveos/daemon.sock`, com permissões de acesso do usuário. Oito execuções simultâneas deixam capacidade para consultas e controle. O board é uma TUI ANSI com atualização periódica; `q` seguido de Enter encerra. Sem terminal interativo ou com `--once`, imprime um snapshot.
-
-Ambientes que proíbem sockets podem usar o daemon em stdio:
-
-```sh
-printf '%s\n' '{"method":"ping"}' '{"method":"status"}' '{"method":"shutdown"}' | ./target/debug/wave-daemon --root /caminho/repo --stdio
-```
-
-Cada linha é uma requisição JSON; as operações incluem `ping`, `status`, `events`, `run`, `approve`, `cancel`, `recover` e `shutdown`. Em stdio, as requisições são sequenciais e `run` responde após terminar. `wave daemon start` e `--daemon` usam Unix socket e exigem essa permissão no ambiente.
-
-Após uma interrupção, `wave recover` encaminha execuções abandonadas para `NeedsYou`; o daemon também faz isso ao iniciar. Cancelamentos e encerramentos normais eliminam o grupo de subprocessos. Depois de encerramento forçado do processo hospedeiro ou do sistema, revise processos externos e workspaces antes de autorizar a retomada.
-
-## Verificar
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --locked
-cargo build --workspace --release --locked
-```
-
-Quando as dependências estiverem em cache, acrescente `--offline`. O teste real de Unix socket está separado porque o ambiente de implementação bloqueia `bind`; em um ambiente que permita sockets, execute também:
-
-```sh
-cargo test -p wave-daemon --test ipc -- --ignored
-```
-
-O teste stdio usa o binário real. Os testes ACP usam agentes locais determinísticos, sem credenciais nem cobrança. Integrações com modelos comerciais exigem validação adicional com os agentes e provedores escolhidos.
-
-## Organização e diferenças de stack
-
-`wave-core` concentra políticas e execução; `wave-acp` implementa o cliente JSON-RPC; `wave-daemon` fornece controle local; `wave-cli` oferece o binário `wave` e o board. São utilizados Tokio, Serde, TOML, SQLx/SQLite, Reqwest e SHA-256. O workspace proíbe código unsafe próprio e unwrap/expect em produção.
-
-A rede bloqueada impediu baixar Clap, Ratatui e Crossterm nesta sessão. A CLI e o board usam implementações locais sobre os módulos padrão; SQLx é a alternativa de SQLite já prevista na proposta. A interface web local usa Axum e SSE. RAG, integrações corporativas e o empacotamento desktop completo do CompozyOS continuam fora desta versão.
+MIT
