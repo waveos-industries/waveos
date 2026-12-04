@@ -1,4 +1,4 @@
-use crate::{args::Args, board};
+use crate::{args::Args, board, extensions, marketplace, profile};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::{
@@ -40,6 +40,13 @@ wave status [--json]
 wave budget
 wave board [--once]
 wave route TEXT
+wave profile list [--json]
+wave profile create ID NAME
+wave profile use ID
+wave profile rename ID NAME
+wave profile delete ID
+wave extension list|preview|install|update|enable|disable|input|remove ...
+wave marketplace search|info|refresh|sources ...
 wave recover
 wave daemon start|stop|status
 wave ui [--port 4321] [--open]
@@ -147,6 +154,9 @@ pub async fn execute(raw: Vec<String>) -> Result<()> {
             println!("Recovered {} interrupted tasks", engine.recover().await?);
         }
         "task" => task_command(&root, args, &config, &store, &engine).await?,
+        "profile" => profile::run(&store, args).await?,
+        "extension" => extensions::run(&root, &config, &store, args).await?,
+        "marketplace" => marketplace::run(&store, args).await?,
         "plan" => {
             let source = args.option("from")?;
             let plan = if let Some(path) = source {

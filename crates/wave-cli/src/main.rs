@@ -1,6 +1,9 @@
 mod args;
 mod board;
 mod commands;
+mod extensions;
+mod marketplace;
+mod profile;
 
 #[tokio::main]
 async fn main() {
