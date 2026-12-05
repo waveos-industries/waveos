@@ -1,4 +1,6 @@
 /target/
+.husky/_/
+.artifacts/
 .waveos/
 .env
 *.db

@@ -1,7 +1,9 @@
 import { transformSync } from '@babel/core';
 import { mkdir, copyFile } from 'node:fs/promises';
 
-const outdir = new URL('../crates/wave-daemon/assets/', import.meta.url).pathname;
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 2 || args[0] !== '--outdir' || !args[1])) throw new Error('Usage: build.ts [--outdir PATH]');
+const outdir = args[1] ?? new URL('../crates/wave-daemon/assets/', import.meta.url).pathname;
 await mkdir(outdir, { recursive: true });
 const result = await Bun.build({
   entrypoints: ['./src/main.tsx'],
