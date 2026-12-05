@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, PageHead } from "./components";
+import { resourceIds } from "./model";
 import type {
   BrowsePage,
   CatalogEntry,
@@ -479,19 +480,33 @@ export function Marketplace({ data }: { data: Snapshot }) {
       )}
       {pending && (
         <Dialog title={`Instalar ${pending.preview.manifest.name}`} onClose={() => setPending(null)} wide>
-          <p>{pending.preview.manifest.description || "Sem descrição."}</p>
-          <dl className="about-list">
-            <dt>Versão / Formato</dt>
-            <dd className="mono">
-              {pending.preview.manifest.version} · {pending.preview.manifest.format}
-            </dd>
-            <dt>Skills</dt>
-            <dd>{pending.preview.manifest.skills.map((s) => s.name).join(", ") || "Nenhuma"}</dd>
-            <dt>Servidores MCP</dt>
-            <dd>{pending.preview.manifest.mcp_servers.map((s) => s.name).join(", ") || "Nenhum"}</dd>
-            <dt>Review digest</dt>
-            <dd className="mono">{pending.preview.review_digest}</dd>
-          </dl>
+          <div className="dialog-body">
+            <p>{pending.preview.manifest.description || "Sem descrição."}</p>
+            <dl className="about-list">
+              <dt>Versão / Formato</dt>
+              <dd className="mono">
+                {pending.preview.manifest.version} · {pending.preview.manifest.format}
+              </dd>
+              <dt>Skills</dt>
+              <dd>{pending.preview.manifest.skills.map((s) => s.name).join(", ") || "Nenhuma"}</dd>
+              <dt>Servidores MCP</dt>
+              <dd>{pending.preview.manifest.mcp_servers.map((s) => s.name).join(", ") || "Nenhum"}</dd>
+              <dt>Agentes</dt>
+              <dd>{resourceIds(pending.preview.manifest.resources, "agent")}</dd>
+              <dt>Loops</dt>
+              <dd>{resourceIds(pending.preview.manifest.resources, "loop")}</dd>
+              <dt>Conexões exigidas</dt>
+              <dd>{pending.preview.required_connections?.join(", ") || "Nenhuma"}</dd>
+              {pending.preview.manifest.requires_waveos && (
+                <>
+                  <dt>Requer WaveOS</dt>
+                  <dd className="mono">{pending.preview.manifest.requires_waveos}</dd>
+                </>
+              )}
+              <dt>Review digest</dt>
+              <dd className="mono">{pending.preview.review_digest}</dd>
+            </dl>
+          </div>
           {pending.preview.manifest.diagnostics.length > 0 && (
             <section className="info-panel">
               <ShieldAlert size={16} />
