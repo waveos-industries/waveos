@@ -20,13 +20,11 @@ export function parseBunAudit(text: string, status: number): string[] {
   return packages.sort();
 }
 export function parseCargoAudit(text: string, status: number): boolean {
-  const records = text.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
-  if (!records.some(record => record.type === 'summary' && record.fields?.advisories)) throw new Error('RustSec audit did not produce a complete report.');
-  const diagnostics = records.filter(record => record.type === 'diagnostic');
-  if (diagnostics.some(record => record.fields?.severity === 'error' && record.fields.code !== 'vulnerability')) throw new Error('RustSec audit failed for a reason other than a fixable vulnerability.');
-  const vulnerable = diagnostics.some(record => record.fields?.code === 'vulnerability');
-  if (status !== 0 && !vulnerable) throw new Error('RustSec audit failed without vulnerability diagnostics.');
-  return vulnerable;
+  const report = JSON.parse(text);
+  const vulnerabilities = report?.vulnerabilities;
+  if (!vulnerabilities || typeof vulnerabilities.found !== 'boolean' || !Array.isArray(vulnerabilities.list) || vulnerabilities.count !== vulnerabilities.list.length || vulnerabilities.found !== (vulnerabilities.list.length > 0)) throw new Error('Full-lock RustSec audit did not produce a complete report.');
+  if (status !== 0 && !vulnerabilities.found) throw new Error('RustSec audit failed without vulnerability diagnostics.');
+  return vulnerabilities.found;
 }
 export function assertPatchPaths(paths: string[]): void {
   if (!paths.length || paths.some(path => !dataPaths.includes(path) && !/^\.release-notes\/security-dependencies-[a-f0-9]{12}\.md$/.test(path))) throw new Error('Security remediation contains an empty or forbidden change set.');
@@ -59,8 +57,8 @@ function output(name: string, value: string) {
 export function scan(): Report {
   const root = audit(['bun', 'audit', '--json']);
   const web = audit(['bun', 'audit', '--json'], resolve('web'));
-  const cargo = audit(['cargo', 'deny', '--format', 'json', '--color', 'never', 'check', 'advisories']);
-  const report: Report = { base: git(['rev-parse', 'HEAD']), root: parseBunAudit(root.stdout, root.status), web: parseBunAudit(web.stdout, web.status), cargo: parseCargoAudit(cargo.stdout + '\n' + cargo.stderr, cargo.status), vulnerable: false };
+  const cargo = audit(['cargo', 'audit', '--file', 'Cargo.lock', '--json']);
+  const report: Report = { base: git(['rev-parse', 'HEAD']), root: parseBunAudit(root.stdout, root.status), web: parseBunAudit(web.stdout, web.status), cargo: parseCargoAudit(cargo.stdout, cargo.status), vulnerable: false };
   report.vulnerable = !!(report.root.length || report.web.length || report.cargo);
   mkdirSync(auditDirectory, { recursive: true });
   writeFileSync(join(auditDirectory, 'report.json'), JSON.stringify(report, null, 2) + '\n');

@@ -106,3 +106,7 @@ During initial local implementation, no commit, push, tag, public release, accou
 - Local fixtures cover validated patch production, failed-verification blocking, forged-path rejection, compatible-version boundaries and API-only PR creation with explicit CI dispatch. The prior CI run verified both platform archives; this extension is submitted for another complete PR run.
 
 - Final security-extension validation: 40 local tests passed under a synthetic GitHub event environment, Actionlint passed for all workflows/composite references, and the live current-lockfile audit reported no known advisories. Repository activation settings were read back successfully. The default-branch schedule awaits review and merge.
+
+## Full-lock audit correction
+
+The earlier clean Rust results covered the active dependency graph and were insufficient to establish that the entire lockfile was clean. cargo-audit 0.23.0 detected eight existing RustSec advisories in optional Quinn dependencies. The scanner and shared CI setup now use cargo-audit for the entire Cargo.lock while retaining cargo-deny for dependency policy. quinn-proto 0.11.19 and quinn-udp 0.5.16 resolve those advisories; the subsequent full-lock audit reported zero vulnerabilities and warnings. Workspace tests passed (187 passed, two ignored), and Clippy passed with warnings denied.

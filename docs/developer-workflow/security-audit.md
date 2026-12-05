@@ -6,7 +6,7 @@ Status: Implemented for review after the user's request on 2026-12-05. Activatio
 
 Dependency Audit runs daily at 08:17 UTC and by manual dispatch from main. It reads Cargo.lock, bun.lock and web/bun.lock, including development and transitive dependencies. The existing PR dependency-policy job remains in place.
 
-The audit uses cargo-deny 0.22.3 against RustSec and Bun 1.4.5 against the registry advisory endpoint. A failed network request, invalid response or incomplete RustSec report fails the workflow; it never counts as a clean result or authorizes a repair. A detected vulnerability leaves the audit job red until fixed on main, even if a proposal is subsequently created.
+The audit uses cargo-audit 0.23.0 against RustSec for the entire Cargo.lock, including optional dependencies absent from the active build graph, and Bun 1.4.5 against the registry advisory endpoint. cargo-deny 0.22.3 separately enforces dependency policy. A failed network request, invalid response or incomplete RustSec report fails the workflow; it never counts as a clean result or authorizes a repair. A detected vulnerability leaves the audit job red until fixed on main, even if a proposal is subsequently created.
 
 A separate read-only repair job attempts compatible fixes:
 
@@ -59,4 +59,4 @@ Native automated-security-fix PRs remain disabled because this implementation us
 - [x] Repository activation settings explicitly approved and verified through API/UI read-back.
 - [ ] Default-branch scheduled/manual audit observed after merge.
 
-The PR-creation path is exercised through local contract boundaries. No known-vulnerable dependency was committed and no artificial production security PR was created merely to demonstrate automation.
+The PR-creation path is exercised through local contract boundaries. The full-lock audit detected eight existing advisories in quinn-proto 0.11.14 and quinn-udp 0.5.14 that the active-graph policy check missed. Updating them to 0.11.19 and 0.5.16 resolved all eight. No vulnerable fixture was added to production dependencies and no artificial production security PR was created.

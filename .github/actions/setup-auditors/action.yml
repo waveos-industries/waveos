@@ -1,5 +1,5 @@
 name: Set up pinned dependency auditors
-description: Install the pinned Rust/Bun toolchains and cached cargo-deny without lifecycle scripts
+description: Install the pinned Rust/Bun toolchains and cached full-lock and dependency-policy auditors without lifecycle scripts
 runs:
   using: composite
   steps:
@@ -16,15 +16,23 @@ runs:
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       id: auditor-cache
       with:
-        path: ~/.cargo/bin/cargo-deny
-        key: auditor-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-cargo-deny-0.22.3
+        path: |
+          ~/.cargo/bin/cargo-deny
+          ~/.cargo/bin/cargo-audit
+        key: auditor-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-cargo-deny-0.22.3-audit-0.23.0
     - if: steps.auditor-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: cargo install cargo-deny --version 0.22.3 --locked
+      env:
+        CARGO_TARGET_DIR: ${{ runner.temp }}/auditor-build
+      run: |
+        cargo install cargo-deny --version 0.22.3 --locked
+        cargo install cargo-audit --version 0.23.0 --locked
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       if: github.ref == 'refs/heads/main' && steps.auditor-cache.outputs.cache-hit != 'true'
       with:
-        path: ~/.cargo/bin/cargo-deny
-        key: auditor-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-cargo-deny-0.22.3
+        path: |
+          ~/.cargo/bin/cargo-deny
+          ~/.cargo/bin/cargo-audit
+        key: auditor-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-cargo-deny-0.22.3-audit-0.23.0
     - shell: bash
       run: make dependencies

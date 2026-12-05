@@ -43,6 +43,7 @@ assets-check: toolchain
 security:
 	cd web && bun audit
 	bun audit
+	cargo audit --file Cargo.lock
 	cargo deny check advisories bans licenses sources
 
 hooks-install: toolchain

@@ -17,7 +17,7 @@ jobs:
   audit:
     name: Audit Cargo and both Bun locks
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     outputs:
       vulnerable: ${{ steps.scan.outputs.vulnerable }}
     steps:

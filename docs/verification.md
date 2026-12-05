@@ -26,12 +26,12 @@ For repositories with multiple worktrees, explicitly enable `extensions.worktree
 | make build | Verify a fresh web build matches embedded files, then build release binaries |
 | make hooks-check | Isolated Git/script tests; installs hooks only inside disposable fixtures |
 | make verify | All mandatory local web/Rust/asset/IPC/hook/build gates |
-| make security | Root/web Bun audits and cargo-deny policy; needs network and cargo-deny |
+| make security | Root/web Bun audits, full Cargo.lock audit and cargo-deny policy; needs network, cargo-audit and cargo-deny |
 | make workflow-check | Actionlint 1.7.12 via Go; first use can download dependencies/toolchain |
 
 Make orchestration is intentionally serialized, including under make -j, to prevent races in the assets directory. CI parallelizes independent jobs instead. Build and asset checks fail on drift; regenerate deliberately with make web rather than silently accepting new bytes.
 
-Go is required only for the Actionlint developer/CI check, not WaveOS compilation or runtime. A host Go capable of automatic toolchain download can run the pinned tool. The implementation was checked using cargo-deny 0.22.3; CI retains the repository's pinned cargo-deny Action and existing policy command.
+Go is required only for the Actionlint developer/CI check, not WaveOS compilation or runtime. A host Go capable of automatic toolchain download can run the pinned tool. CI installs pinned cargo-audit 0.23.0 and cargo-deny 0.22.3 through the shared auditor setup action.
 
 ## Hook behavior
 
@@ -81,4 +81,4 @@ No release workflow was dispatched, no protection setting was changed and no rel
 
 The separate Dependency Audit workflow scans Cargo.lock and both Bun locks daily at 08:17 UTC, even with no new commits. It can propose compatible, fully re-audited fixes after make verify succeeds, using an isolated API-only publisher. It never auto-approves or merges. See [the security audit guide](developer-workflow/security-audit.md) for the host permission switch, activation on main, failure semantics and current evidence.
 
-For a read-only local check with cargo-deny on PATH: `bun scripts/security-audit.ts scan`. Do not run `repair` in a personal checkout with unrelated work; it requires a clean disposable checkout and deliberately updates dependency data and generated assets.
+For a read-only local check with cargo-audit and cargo-deny on PATH: `bun scripts/security-audit.ts scan`. Do not run `repair` in a personal checkout with unrelated work; it requires a clean disposable checkout and deliberately updates dependency data and generated assets.

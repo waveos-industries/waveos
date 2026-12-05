@@ -9,14 +9,16 @@ test('Bun reports distinguish a clean lock, vulnerable packages and unavailable 
   expect(() => parseBunAudit('{}', 1)).toThrow();
 });
 
-test('RustSec diagnostics cannot mistake network or configuration errors for fixable advisories', () => {
-  const summary = JSON.stringify({ type: 'summary', fields: { advisories: { errors: 0 } } });
-  expect(parseCargoAudit(summary, 0)).toBe(false);
-  const diagnostic = JSON.stringify({ type: 'diagnostic', fields: { severity: 'error', code: 'vulnerability' } });
-  expect(parseCargoAudit(diagnostic + '\n' + summary, 1)).toBe(true);
+test('full-lock RustSec reports detect optional locked packages and fail closed on errors', () => {
+  const clean = JSON.stringify({ vulnerabilities: { found: false, count: 0, list: [] } });
+  expect(parseCargoAudit(clean, 0)).toBe(false);
+  const vulnerability = { advisory: { id: 'RUSTSEC-2026-0185' }, package: { name: 'quinn-proto', version: '0.11.14' } };
+  const affected = JSON.stringify({ vulnerabilities: { found: true, count: 1, list: [vulnerability] } });
+  expect(parseCargoAudit(affected, 1)).toBe(true);
   expect(() => parseCargoAudit('failed to fetch database', 1)).toThrow();
-  expect(() => parseCargoAudit(summary, 1)).toThrow();
-  expect(() => parseCargoAudit(JSON.stringify({ type: 'diagnostic', fields: { severity: 'error', code: 'invalid-config' } }) + '\n' + summary, 1)).toThrow();
+  expect(() => parseCargoAudit(clean, 1)).toThrow();
+  expect(() => parseCargoAudit('{"error":"invalid config"}', 1)).toThrow();
+  expect(() => parseCargoAudit('{"vulnerabilities":{"found":false,"count":1,"list":[]}}', 0)).toThrow();
 });
 
 test('privileged publisher only accepts dependency data, generated assets and its release fragment', () => {
@@ -67,8 +69,10 @@ if(tool==='bun') {
 } else if(tool==='cargo') {
  if(args[0]==='update') {writeFileSync('Cargo.lock','safe\\n');process.exit(0);}
  const vulnerable=readFileSync('Cargo.lock','utf8').includes('vulnerable');
- if(vulnerable) console.log(JSON.stringify({type:'diagnostic',fields:{severity:'error',code:'vulnerability'}}));
- console.log(JSON.stringify({type:'summary',fields:{advisories:{errors:vulnerable?1:0}}}));process.exit(vulnerable?1:0);
+ if(args[0]==='audit') console.log(JSON.stringify({vulnerabilities:{found:vulnerable,count:vulnerable?1:0,list:vulnerable?[{package:{name:'example'}}]:[]}}));
+ else if(args[0]==='deny') console.log(JSON.stringify({type:'summary',fields:{advisories:{errors:vulnerable?1:0}}}));
+ else process.exit(2);
+ process.exit(vulnerable?1:0);
 } else if(tool==='make') {
  if(args[0]==='web') writeFileSync('crates/wave-daemon/assets/app.js','rebuilt safely\\n');
  if(args[0]==='verify' && process.env.FIXTURE_FAIL==='true') process.exit(1);
