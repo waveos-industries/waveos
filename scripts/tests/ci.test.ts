@@ -34,3 +34,16 @@ test('workflow actions are immutable and publication authority is isolated', () 
   expect(release.jobs.publish.needs).toContain('package');
   expect(release.concurrency['cancel-in-progress']).toBe(false);
 });
+
+test('scoped uploads from the hidden build directory explicitly include their outputs', () => {
+  for (const workflow of [ci, release]) {
+    for (const job of Object.values(workflow.jobs) as any[]) {
+      for (const step of job.steps ?? []) {
+        if (step.uses?.startsWith('actions/upload-artifact@') && step.with.path.startsWith('.artifacts/')) {
+          expect(step.with['include-hidden-files']).toBe(true);
+          expect(step.with.path).toMatch(/^\.artifacts\/(?:ci\.log|rehearsal-\*\/\*|release\/\*)$/);
+        }
+      }
+    }
+  }
+});

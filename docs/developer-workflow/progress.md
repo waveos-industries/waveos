@@ -77,3 +77,12 @@ During initial local implementation, no commit, push, tag, public release, accou
 - Added non-publishing native archive rehearsal to both CI platform jobs so Linux artifacts can be validated on this PR without merging or creating release tags. Archives are marked publishable=false and retained for seven days.
 - GitHub read-only inspection: main is unprotected, no environments are configured, and the rulesets API rejects the current private repository plan with an upgrade-required 403. No attempt was made to change visibility, purchase a plan or bypass those restrictions.
 - PR and CI evidence: pending the branch push and run below.
+
+
+### First remote run and corrections
+
+- PR #4: https://github.com/waveos-industries/waveos/pull/4. First run: 47481598352 on b17e30a.
+- Dependency policy passed. The macOS native Rust gates and actual archive smoke passed.
+- The frontend contract suite exposed an inherited GITHUB_EVENT_PATH in the fixture that supplied PR_BODY. Reproduced locally with a synthetic GitHub event, then isolated the fixture environment without weakening production PR-body precedence.
+- Archive creation succeeded, but upload-artifact excluded the hidden .artifacts directory. Added explicit include-hidden-files only for narrowly scoped generated-output/log paths, with a regression contract test covering all uploads (including the release workflow).
+- Updated GitHub-owned checkout/cache/upload/download Actions to reviewed current commit SHAs whose action metadata uses Node 24, resolving the actual runner deprecation annotations.

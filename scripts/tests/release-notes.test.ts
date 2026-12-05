@@ -6,7 +6,12 @@ import { join, resolve } from 'node:path';
 const script = resolve(import.meta.dir, '../release-notes.ts');
 const roots: string[] = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), 'wave-notes-')); roots.push(root); mkdirSync(join(root, '.release-notes')); return root; }
-function invoke(root: string, ...args: string[]) { return Bun.spawnSync(['bun', script, ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' }); }
+function fixtureEnv(extra: Record<string, string> = {}) {
+  const env = { ...process.env, ...extra };
+  delete env.GITHUB_EVENT_PATH;
+  return env;
+}
+function invoke(root: string, ...args: string[]) { return Bun.spawnSync(['bun', script, ...args], { cwd: root, env: fixtureEnv(), stdout: 'pipe', stderr: 'pipe' }); }
 function fragment(root: string, name = 'example', type = 'feature', migration = '') { writeFileSync(join(root, `.release-notes/${name}.md`), `---\ntitle: Example\ntype: ${type}\n${migration ? `migration: ${migration}\n` : ''}---\n\nUser-visible behavior.\n`); }
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
@@ -66,7 +71,7 @@ test('PR range policy reads the proposed commit and requires a newly added fragm
   fragment(root); git('add', '--all'); git('commit', '--quiet', '-m', 'docs: fragment'); const valid = git('rev-parse', 'HEAD');
   writeFileSync(join(root, '.release-notes/example.md'), 'invalid unstaged work');
   expect(invoke(root, 'check', base, valid).exitCode).toBe(0);
-  const exempt = Bun.spawnSync(['bun', script, 'check', base, missing], { cwd: root, env: { ...process.env, PR_BODY: 'Release-Note: none — $(echo harmless text)' }, stdout: 'pipe', stderr: 'pipe' });
+  const exempt = Bun.spawnSync(['bun', script, 'check', base, missing], { cwd: root, env: fixtureEnv({ PR_BODY: 'Release-Note: none — $(echo harmless text)' }), stdout: 'pipe', stderr: 'pipe' });
   expect(exempt.exitCode).toBe(0);
 });
 
