@@ -24,7 +24,7 @@ WaveOS addresses both with explicit engineering controls:
 
 ### Prerequisites
 
-- **Rust 1.89+** and Cargo
+- **Rust 1.100+** and Cargo
 - **Git**
 - **macOS or Linux**
 
