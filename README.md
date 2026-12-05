@@ -238,3 +238,20 @@ cargo build --workspace --release --locked
 ## License
 
 MIT
+
+### Shared hooks, CI and release rehearsals
+
+Use Bun **1.4.5** and the pinned Rust toolchain. Install both dependency roots explicitly:
+
+```sh
+make dependencies
+make hooks-install
+```
+
+Husky checks staged content at commit time and the actual pushed commits before a push. It preserves unstaged changes and never formats or stages files automatically. Commit messages use `type: subject`, for example `ci: validate macOS builds`; attribution/signature trailers are prohibited. Existing custom hook settings are preserved. `make hooks-uninstall` removes only this checkout's managed setting.
+
+Run `make verify` for frontend, embedded assets, Rust, IPC and hook contracts. `make security` also requires cargo-deny and network access to advisory databases. `make workflow-check` uses pinned Actionlint through Go and may download its toolchain on first use. CI runs these checks on Linux and macOS and exposes a stable **Verify** result.
+
+If frontend sources change, run `make web` and review the generated files. `make assets-check` compares a temporary build against tracked embedded assets without rewriting them. Intentional emergency hook bypass is `HUSKY=0 git commit ...` or `HUSKY=0 git push ...`; it does not bypass CI.
+
+Release-note fragments and publication instructions are in [.release-notes/README.md](.release-notes/README.md) and [the workflow guide](docs/verification.md). `make release-check VERSION=0.1.0` rehearses packaging for the current workspace version and never publishes. The release workflow defaults to rehearsal; real publication requires a prepared tag, successful CI on the exact commit, explicit dispatch and the protected `release` environment.

@@ -1,0 +1,1 @@
+bun scripts/workflow.ts pre-push "$1"
