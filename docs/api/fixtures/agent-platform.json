@@ -1,0 +1,38 @@
+{
+  "overview": {
+    "schema_version": 1,
+    "cursor": 7,
+    "profile_id": "default",
+    "runs": [
+      {
+        "kind": "run",
+        "id": "RUN-example",
+        "status": { "phase": "waiting", "waiting_on": "approval", "health": null, "outcome": null },
+        "detail": "Tool permission required",
+        "links": { "task_id": "TASK-1", "run_id": "RUN-example" }
+      }
+    ],
+    "loops": [],
+    "agents": [],
+    "connections": [],
+    "automations": []
+  },
+  "page": {
+    "events": [
+      {
+        "event_id": "EVT-example",
+        "sequence": 7,
+        "timestamp": "2026-12-05 00:00:00",
+        "schema_version": 1,
+        "profile_id": "default",
+        "entity": { "kind": "run", "id": "RUN-example" },
+        "kind": "run.finished",
+        "payload": { "task_id": "TASK-1", "status": "finished", "outcome": "failed" }
+      }
+    ],
+    "cursor": 7,
+    "has_more": false,
+    "resync_required": false
+  },
+  "error": { "error": "Unknown run: RUN-missing" }
+}

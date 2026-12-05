@@ -283,6 +283,9 @@ pub fn load(root: &Path, descriptor: &Path) -> Result<Manifest> {
             .unwrap_or_default()
     };
     let manifest = Manifest {
+        schema_version: 1,
+        requires_waveos: None,
+        resources: Vec::new(),
         name: text("name").to_owned(),
         version: match text("version") {
             "" => "0.0.0".to_owned(),

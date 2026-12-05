@@ -1,7 +1,12 @@
 mod catalog;
+mod connections;
+mod delegation;
 mod extensions;
 mod files;
+mod instances;
+mod loops;
 mod marketplace;
+mod observe;
 mod profiles;
 mod tasks;
 mod terminal;
@@ -26,6 +31,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
+use wave_core::automations::MAX_EVENT_BYTES;
 use wave_core::redaction::Redactor;
 use wave_core::{ErrorKind, config::Config, engine::Engine, store::Store};
 
@@ -307,22 +313,64 @@ fn routes(app: Shared) -> Router {
         )
         .route("/api/snapshot", get(snapshot))
         .route("/api/events", get(events))
+        .route("/api/overview", get(observe::overview))
+        .route("/api/domain-events", get(observe::page))
+        .route("/api/domain-events/stream", get(observe::stream))
         .route("/api/tasks", post(tasks::create))
         .route(
             "/api/tasks/{id}",
             get(tasks::detail).put(tasks::update).delete(tasks::remove),
         )
         .route("/api/tasks/{id}/run", post(tasks::run))
+        .route("/api/tasks/{id}/runs", get(tasks::runs))
+        .route("/api/sessions/{id}/turns", get(tasks::turns))
         .route("/api/tasks/{id}/restore", post(tasks::restore))
         .route("/api/tasks/{id}/approve", post(tasks::approve))
         .route("/api/tasks/{id}/cancel", post(tasks::cancel))
         .route("/api/config", put(catalog::config))
         .route(
             "/api/agents/{id}",
-            put(catalog::agent).delete(catalog::delete_agent),
+            get(catalog::agent_detail)
+                .put(catalog::agent)
+                .delete(catalog::delete_agent),
         )
         .route("/api/plans", post(catalog::plan))
         .route("/api/recover", post(tasks::recover))
+        .route(
+            "/api/runs/{id}/children",
+            get(delegation::join).post(delegation::spawn),
+        )
+        .route("/api/runs/{id}/children/cancel", post(delegation::cancel))
+        .route("/api/sessions/{id}/handoff", post(delegation::prepare))
+        .route("/api/handoffs/{id}/confirm", post(delegation::confirm))
+        .route("/api/instances", get(instances::list).put(instances::put))
+        .route("/api/instances/{id}", get(instances::detail))
+        .route("/api/instances/{id}/enabled", post(instances::set_enabled))
+        .route("/api/instances/{id}/check", post(instances::check))
+        .route("/api/proposals/{id}/approve", post(instances::approve))
+        .route("/api/proposals/{id}/reject", post(instances::reject))
+        .route(
+            "/api/memory",
+            get(instances::notes).put(instances::put_note),
+        )
+        .route(
+            "/api/memory/{id}",
+            get(instances::note_history).delete(instances::delete_note),
+        )
+        .route("/api/loops", get(loops::list).post(loops::publish))
+        .route("/api/loops/{id}/start", post(loops::start))
+        .route("/api/loop-runs/{id}", get(loops::detail))
+        .route("/api/loop-runs/{id}/decide", post(loops::decide))
+        .route("/api/loop-runs/{id}/resume", post(loops::resume))
+        .route("/api/loop-runs/{id}/cancel", post(loops::cancel))
+        .route(
+            "/api/connections",
+            get(connections::list).post(connections::bind),
+        )
+        .route(
+            "/api/connections/{id}",
+            get(connections::inspect).delete(connections::disconnect),
+        )
         .route("/api/profiles", get(profiles::list).post(profiles::create))
         .route(
             "/api/profiles/{id}",
@@ -394,6 +442,14 @@ fn routes(app: Shared) -> Router {
         .route("/api/terminal/cancel", post(terminal::cancel))
         .route("/api/schedules/{id}/toggle", post(catalog::toggle_schedule))
         .route(
+            "/api/schedules/{id}/history",
+            get(catalog::schedule_history),
+        )
+        .route(
+            "/api/hooks/github/{id}",
+            post(catalog::github_hook).layer(DefaultBodyLimit::max(MAX_EVENT_BYTES)),
+        )
+        .route(
             "/api/schedules/{id}",
             put(catalog::schedule).delete(catalog::delete_schedule),
         )
@@ -428,6 +484,12 @@ fn admit(app: &App, request: &Request) -> Admission {
         return Admission::Respond(forbidden());
     }
     let path = request.uri().path();
+    let signed_event = *request.method() == axum::http::Method::POST
+        && path.starts_with("/api/hooks/github/")
+        && !request.headers().contains_key(header::ORIGIN);
+    if signed_event {
+        return Admission::Proceed;
+    }
     if path == "/"
         && let Some(candidate) = request.uri().query().and_then(bootstrap_token)
     {
@@ -564,11 +626,13 @@ async fn snapshot(State(app): State<Shared>) -> ApiResult<Json<Value>> {
 }
 async fn snapshot_value(app: &Shared) -> Result<Value> {
     let config = Config::load(&app.root)?;
-    let agents = app.store.documents("agents").await?;
     let history = app.store.documents("terminal").await?;
     let schedules = app.store.documents("schedules").await?;
     let profiles = app.store.profiles().await?;
     let active_profile = app.store.active_profile().await?;
+    let agents = wave_core::agents::AgentService::new(app.store.clone())
+        .list(&active_profile.id)
+        .await?;
     let extensions =
         wave_core::extensions::lifecycle::list_views(&app.store, &active_profile.id).await?;
     let marketplace_sources = app.store.marketplace_sources().await?;

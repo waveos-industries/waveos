@@ -7,7 +7,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OAUTH_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -112,6 +116,19 @@ pub fn token_key(profile_id: &str, extension: &str, server: &str) -> String {
     format!("oauth/{scope}/{extension}/{server}")
 }
 
+static CREDENTIAL_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Mutex::default);
+
+async fn lock_credential(key: String) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    let lock = CREDENTIAL_LOCKS
+        .lock()
+        .map_err(|_| Error::Invalid("Credential lock poisoned".into()))?
+        .entry(key)
+        .or_default()
+        .clone();
+    Ok(lock.lock_owned().await)
+}
+
 pub async fn load_token(
     profile_id: &str,
     extension: &str,
@@ -146,6 +163,7 @@ pub async fn disconnect(
     secrets: &SecretStore,
 ) -> Result<()> {
     let key = token_key(profile_id, extension, server);
+    let _guard = lock_credential(key.clone()).await?;
     secrets.delete(&key).await
 }
 
@@ -184,6 +202,7 @@ pub async fn ensure_access_token(
     server: &str,
     secrets: &SecretStore,
 ) -> Result<Option<String>> {
+    let _guard = lock_credential(token_key(profile_id, extension, server)).await?;
     let Some(token) = load_token(profile_id, extension, server, secrets).await? else {
         return Ok(None);
     };
@@ -199,6 +218,12 @@ pub async fn ensure_access_token(
         )));
     };
     let refreshed = perform_refresh(&token, refresh).await?;
+    if load_token(profile_id, extension, server, secrets)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
     save_token(profile_id, extension, server, &refreshed, secrets).await?;
     Ok(Some(refreshed.access_token))
 }
@@ -325,6 +350,12 @@ pub async fn complete_login(
         client_secret: pending.client_secret.clone(),
         resource_url: pending.resource_url.clone(),
     };
+    let guard = lock_credential(token_key(
+        &pending.profile_id,
+        &pending.extension,
+        &pending.server,
+    ))
+    .await?;
     save_token(
         &pending.profile_id,
         &pending.extension,
@@ -333,6 +364,7 @@ pub async fn complete_login(
         secrets,
     )
     .await?;
+    drop(guard);
     status(
         &pending.profile_id,
         &pending.extension,

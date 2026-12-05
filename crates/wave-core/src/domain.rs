@@ -108,6 +108,8 @@ pub struct Task {
     pub require_red: Option<bool>,
     #[serde(default)]
     pub permission_pending: Option<String>,
+    #[serde(default)]
+    pub workspace_key: Option<String>,
 }
 
 impl Task {
@@ -135,6 +137,7 @@ impl Task {
             agent: None,
             require_red: None,
             permission_pending: None,
+            workspace_key: None,
         }
     }
 }

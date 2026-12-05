@@ -1,9 +1,17 @@
 use super::*;
 use axum::extract::Path;
-use serde::{Deserialize, Serialize};
+use axum::{
+    body::Bytes,
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use wave_core::automations::{AutomationService, GithubDelivery, Schedule, Target, verify_github};
+use wave_core::checkins::CheckinService;
 use wave_core::{
+    agents::{AgentDefinition, AgentService},
     config::Model,
-    domain::{State as TaskState, Task, Tier},
+    domain::State as TaskState,
     planning::{self, Plan},
     store::validate_id,
     workspace::Lock,
@@ -43,43 +51,74 @@ pub(super) async fn config(
     Ok(Json(json!({"ok":true})))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Agent {
-    id: String,
-    name: String,
-    description: String,
-    tier: Tier,
-    model: Model,
-}
 pub(super) async fn agent(
     State(app): State<Shared>,
     Path(id): Path<String>,
-    Json(mut input): Json<Agent>,
+    Json(mut input): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     validate_id(&id)?;
-    input.id = id.clone();
-    if input.name.trim().is_empty() {
-        return Err(anyhow::anyhow!("Informe o nome do agente").into());
+    let fields = input
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Agente inválido"))?;
+    let expected = fields.remove("revision").and_then(|value| value.as_u64());
+    for derived in ["profile_id", "digest", "created_at"] {
+        fields.remove(derived);
     }
-    let mut config = Config::load(&app.root)?;
-    config.models.deep = input.model.clone();
-    config.validate()?;
+    fields.insert("id".into(), json!(id));
     if id == "fast" || id == "deep" {
+        let model: Model = serde_json::from_value(input["model"].clone())?;
         let mut config = Config::load(&app.root)?;
         if id == "fast" {
-            config.models.fast = input.model;
+            config.models.fast = model;
         } else {
-            config.models.deep = input.model;
+            config.models.deep = model;
         }
         save_config(&app, &config).await?;
-    } else {
-        app.store
-            .put_document("agents", &id, &serde_json::to_value(input)?)
-            .await?;
+        return Ok(Json(json!({"ok":true})));
     }
-    Ok(Json(json!({"ok":true})))
+    let active = app.store.active_profile().await?.id;
+    let agents = AgentService::new(app.store.clone());
+    let current = agents.get(&active, &id).await?;
+    if let (Some(current), Some(fields)) = (&current, input.as_object_mut()) {
+        for (key, value) in serde_json::to_value(&current.definition)?
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    let definition: AgentDefinition =
+        serde_json::from_value(input).map_err(|error| anyhow::anyhow!("{error}"))?;
+    let scope = current.as_ref().map_or(active, |c| c.profile_id.clone());
+    let expected = expected.or(current.map(|c| c.revision));
+    let published = agents.publish(&scope, definition, expected).await?;
+    Ok(Json(json!({"ok":true,"revision":published.revision})))
 }
+
+pub(super) async fn agent_detail(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let active = app.store.active_profile().await?.id;
+    let agents = AgentService::new(app.store.clone());
+    let current = agents
+        .get(&active, &id)
+        .await?
+        .ok_or_else(|| wave_core::Error::NotFound(format!("Unknown agent: {id}")))?;
+    let resolved = agents
+        .resolve(&active, &id, &Config::load(&app.root)?)
+        .await;
+    let mut value = json!({
+        "current": current,
+        "history": agents.history(&active, &id).await?,
+        "resolved": resolved.as_ref().ok(),
+        "resolution_error": resolved.as_ref().err().map(ToString::to_string),
+    });
+    app.redactor().await?.redact_json(&mut value);
+    Ok(Json(value))
+}
+
 pub(super) async fn delete_agent(
     State(app): State<Shared>,
     Path(id): Path<String>,
@@ -93,7 +132,10 @@ pub(super) async fn delete_agent(
     }) {
         return Err(anyhow::anyhow!("Este agente está associado a tarefas abertas").into());
     }
-    app.store.delete_document("agents", &id).await?;
+    let active = app.store.active_profile().await?.id;
+    AgentService::new(app.store.clone())
+        .archive(&active, &id)
+        .await?;
     Ok(Json(json!({"ok":true})))
 }
 
@@ -131,56 +173,21 @@ pub(super) async fn plan(
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Schedule {
-    id: String,
-    title: String,
-    task_id: String,
-    interval_secs: u64,
-    enabled: bool,
-    max_runs: u32,
-    remaining_micros: u64,
-    #[serde(default)]
-    runs: u32,
-    #[serde(default)]
-    next_run: u64,
-    #[serde(default)]
-    last_error: Option<String>,
+fn automations(app: &Shared) -> AutomationService {
+    AutomationService::new(app.root.clone(), app.store.clone())
 }
+
 pub(super) async fn schedule(
     State(app): State<Shared>,
     Path(id): Path<String>,
     Json(mut input): Json<Schedule>,
 ) -> ApiResult<Json<Value>> {
-    let _lock = Lock::acquire(&app.root.join(".waveos/locks/scheduler.lock"))?;
     validate_id(&id)?;
-    input.id = id.clone();
-    if input.title.trim().is_empty()
-        || !(60..=86400).contains(&input.interval_secs)
-        || input.max_runs == 0
-        || input.max_runs > 1000
-    {
-        return Err(anyhow::anyhow!(
-            "Defina título, intervalo de 60 a 86400 segundos e limite de 1 a 1000 execuções"
-        )
-        .into());
-    }
-    let template = app.store.get(&input.task_id).await?;
-    if template.verify.is_empty() {
-        return Err(anyhow::anyhow!("A tarefa modelo precisa de verificação").into());
-    }
-    if let Some(previous) = app.store.document("schedules", &id).await? {
-        let old: Schedule = serde_json::from_value(previous)?;
-        input.runs = old.runs;
-    }
-    input.next_run = now().saturating_add(input.interval_secs);
-    input.last_error = None;
-    app.store
-        .put_document("schedules", &id, &serde_json::to_value(input)?)
-        .await?;
+    input.id = id;
+    automations(&app).upsert(input, now()).await?;
     Ok(Json(json!({"ok":true})))
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Toggle {
@@ -192,17 +199,8 @@ pub(super) async fn toggle_schedule(
     Path(id): Path<String>,
     Json(input): Json<Toggle>,
 ) -> ApiResult<Json<Value>> {
-    let _lock = Lock::acquire(&app.root.join(".waveos/locks/scheduler.lock"))?;
-    let value = app
-        .store
-        .document("schedules", &id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("Automação não encontrada"))?;
-    let mut schedule: Schedule = serde_json::from_value(value)?;
-    schedule.enabled = input.enabled;
-    schedule.next_run = now().saturating_add(schedule.interval_secs);
-    app.store
-        .put_document("schedules", &id, &serde_json::to_value(schedule)?)
+    automations(&app)
+        .set_enabled(&id, input.enabled, now())
         .await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -211,8 +209,65 @@ pub(super) async fn delete_schedule(
     State(app): State<Shared>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    app.store.delete_document("schedules", &id).await?;
+    automations(&app).delete(&id).await?;
     Ok(Json(json!({"ok":true})))
+}
+
+pub(super) async fn schedule_history(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    validate_id(&id)?;
+    let service = automations(&app);
+    let mut value = json!({
+        "firings": service.firings(&id).await?,
+        "deliveries": service.deliveries(&id).await?,
+    });
+    app.redactor().await?.redact_json(&mut value);
+    Ok(Json(value))
+}
+
+pub(super) async fn github_hook(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    };
+    let service = automations(&app);
+    let secret = service
+        .get(&id)
+        .await
+        .ok()
+        .and_then(|schedule| schedule.event)
+        .and_then(|event| std::env::var(event.secret_env).ok())
+        .unwrap_or_default();
+    let verified = verify_github(
+        GithubDelivery {
+            source_id: &id,
+            delivery_id: header("x-github-delivery"),
+            event: header("x-github-event"),
+            signature: header("x-hub-signature-256"),
+            body: &body,
+        },
+        &secret,
+    );
+    let Ok(event) = verified else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"Entrega não autenticada"})),
+        )
+            .into_response();
+    };
+    match service.accept(event, now()).await {
+        Ok(receipt) => (StatusCode::ACCEPTED, Json(receipt)).into_response(),
+        Err(error) => ApiError::from(error).into_response(),
+    }
 }
 
 pub(super) async fn scheduler(app: Shared) {
@@ -233,104 +288,31 @@ async fn tick(app: &Shared) -> Result<()> {
     if app.is_stopping() {
         return Ok(());
     }
-    let Ok(_lock) = Lock::acquire(&app.root.join(".waveos/locks/scheduler.lock")) else {
-        return Ok(());
-    };
-    for (key, payload) in app.store.keyed_documents("schedules").await? {
-        let schedule = match serde_json::from_str::<Schedule>(&payload) {
-            Ok(schedule) => schedule,
-            Err(error) => {
-                disable_corrupt(app, &key, &payload, &error.to_string()).await?;
-                continue;
+    automations(app)
+        .run_once(now(), |target| async move {
+            let launched = match &target {
+                Target::Task(id) => tasks::spawn(app, id).await,
+                Target::Loop(id) => loops::drive(app, id).await,
+            };
+            match launched {
+                Ok(()) => Ok(()),
+                Err(error) => Err(app.describe(&error).await),
             }
-        };
-        if !schedule.enabled || schedule.next_run > now() {
-            continue;
-        }
-        let interval = schedule.interval_secs;
-        if let Err(error) = run_schedule(app, schedule).await {
-            record_failure(app, &key, interval, &error).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn run_schedule(app: &Shared, mut schedule: Schedule) -> Result<()> {
-    let template = app.store.get(&schedule.task_id).await?;
-    if schedule.runs >= schedule.max_runs
-        || schedule.remaining_micros < template.cost_ceiling_micros
-    {
-        schedule.enabled = false;
-        schedule.last_error = Some("Limite de execuções ou orçamento atingido".into());
-    } else {
-        let mut task = Task::new(
-            format!("AUTO-{}", now_nanos()),
-            format!("{} · execução {}", schedule.title, schedule.runs + 1),
-            template.cost_ceiling_micros,
-            template.token_budget,
-        );
-        task.prompt = template.prompt;
-        task.verify = template.verify;
-        task.sections = template.sections;
-        task.adrs = template.adrs;
-        task.agent = template.agent;
-        task.tier = template.tier;
-        task.mode = template.mode;
-        task.require_red = Some(false);
-        schedule.runs += 1;
-        schedule.remaining_micros -= task.cost_ceiling_micros;
-        schedule.next_run = now().saturating_add(schedule.interval_secs);
-        if schedule.runs >= schedule.max_runs {
-            schedule.enabled = false;
-        }
-        app.store
-            .put_document("schedules", &schedule.id, &serde_json::to_value(&schedule)?)
-            .await?;
-        app.store.insert(&task).await?;
-        if let Err(error) = tasks::spawn(app, &task.id).await {
-            schedule.runs = schedule.runs.saturating_sub(1);
-            schedule.remaining_micros = schedule
-                .remaining_micros
-                .saturating_add(task.cost_ceiling_micros);
-            schedule.enabled = true;
-            app.store.delete_task(&task.id).await?;
-            schedule.last_error = Some(app.describe(&error).await);
-        }
-    }
-    schedule.next_run = now().saturating_add(schedule.interval_secs);
-    app.store
-        .put_document("schedules", &schedule.id, &serde_json::to_value(&schedule)?)
+        })
         .await?;
-    Ok(())
-}
-
-async fn record_failure(
-    app: &Shared,
-    key: &str,
-    interval: u64,
-    error: &anyhow::Error,
-) -> Result<()> {
-    let message = app.describe(error).await;
-    let Some(mut value) = app.store.document("schedules", key).await? else {
-        return Ok(());
-    };
-    value["last_error"] = json!(message);
-    value["next_run"] = json!(now().saturating_add(interval));
-    app.store.put_document("schedules", key, &value).await?;
-    Ok(())
-}
-
-async fn disable_corrupt(app: &Shared, key: &str, payload: &str, error: &str) -> Result<()> {
-    let message = format!("Automação inválida: {error}");
-    let value = match serde_json::from_str::<Value>(payload) {
-        Ok(Value::Object(mut object)) => {
-            object.insert("enabled".into(), json!(false));
-            object.insert("last_error".into(), json!(message));
-            Value::Object(object)
+    let checkins = CheckinService::new(
+        app.root.clone(),
+        Config::load(&app.root)?,
+        app.store.clone(),
+    );
+    for (instance, firing) in checkins.claim_due(now()).await? {
+        if let Err(error) = instances::check_in(app, &instance, &firing).await {
+            eprintln!(
+                "WaveOS: falha ao iniciar a verificação de {instance}: {}",
+                app.describe(&error).await
+            );
         }
-        _ => json!({"id":key,"enabled":false,"last_error":message}),
-    };
-    app.store.put_document("schedules", key, &value).await?;
+    }
     Ok(())
 }
 
@@ -341,6 +323,8 @@ async fn disable_corrupt(app: &Shared, key: &str, payload: &str, error: &str) ->
 )]
 mod tests {
     use super::*;
+    use wave_core::automations::FiringStatus;
+    use wave_core::domain::Task;
     #[tokio::test]
     async fn schedule_releases_reserved_budget_when_execution_capacity_is_unavailable() {
         let root = tempfile::tempdir().unwrap();
@@ -367,6 +351,8 @@ mod tests {
             task_id: task.id,
             interval_secs: 60,
             enabled: true,
+            loop_id: None,
+            event: None,
             max_runs: 1,
             remaining_micros: 100,
             runs: 0,
@@ -390,9 +376,16 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(updated.remaining_micros, 100);
-        assert_eq!(updated.runs, 0);
-        assert!(updated.enabled);
+        assert_eq!(updated.remaining_micros, 0);
+        assert_eq!(updated.runs, 1);
+        let firing = automations(&app)
+            .firings("SCHEDULE")
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(firing.status, FiringStatus::Pending);
+        assert_eq!(firing.attempts, 1);
+        assert!(firing.error.is_some());
         assert!(updated.last_error.is_some());
     }
 
@@ -420,6 +413,8 @@ mod tests {
             id: id.into(),
             title: "fixture".into(),
             task_id: task_id.into(),
+            loop_id: None,
+            event: None,
             interval_secs: 60,
             enabled: true,
             max_runs: 3,
@@ -465,6 +460,12 @@ mod tests {
         let valid: Schedule = serde_json::from_value(stored("C-VALID").await).unwrap();
         assert!(valid.last_error.is_some());
         assert!(valid.next_run > now());
-        assert_eq!(valid.remaining_micros, 1000);
+        assert_eq!(valid.remaining_micros, 900);
+        let firing = automations(&app)
+            .firings("C-VALID")
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!((firing.status, firing.attempts), (FiringStatus::Pending, 1));
     }
 }

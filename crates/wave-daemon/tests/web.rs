@@ -957,3 +957,437 @@ async fn api_errors_use_status_codes_that_match_their_cause() {
     let (status, body) = call(&app, "GET", "/api/file?path=../escape.txt", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn run_history_and_turn_pages_are_readable() {
+    use wave_core::{
+        runs::{RunOutcome, RunService},
+        sessions::{SessionService, TurnInput},
+    };
+    let (root, app) = app().await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    store
+        .insert(&wave_core::domain::Task::new(
+            "TASK-1".into(),
+            "fixture".into(),
+            100,
+            100,
+        ))
+        .await
+        .unwrap();
+    let runs = RunService::new(store.clone());
+    let sessions = SessionService::new(store.clone());
+    let first = runs.start("TASK-1", "request-1").await.unwrap();
+    let session = sessions.ensure(&first.id).await.unwrap();
+    for text in ["one", "two", "three"] {
+        let turn = sessions
+            .prompt(&session.id, TurnInput::new(text))
+            .await
+            .unwrap();
+        sessions.complete(&turn.id, None).await.unwrap();
+    }
+    runs.finish(&first.id, RunOutcome::Failed).await.unwrap();
+    runs.start("TASK-1", "request-2").await.unwrap();
+    let (status, history) = get_json(&app, "/api/tasks/TASK-1/runs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(history["runs"][0]["run"]["outcome"], "failed");
+    assert_eq!(history["runs"][0]["session"]["id"], session.id.as_str());
+    assert!(history["runs"][1]["session"].is_null());
+    let (_, page) = get_json(&app, &format!("/api/sessions/{}/turns?limit=2", session.id)).await;
+    assert_eq!(page["turns"][0]["input"], "one");
+    assert_eq!(page["next"], 2);
+    let (_, rest) = get_json(
+        &app,
+        &format!("/api/sessions/{}/turns?after=2&limit=2", session.id),
+    )
+    .await;
+    assert_eq!(rest["turns"][0]["input"], "three");
+    assert!(rest["next"].is_null());
+    let (missing, _) = get_json(&app, "/api/tasks/UNKNOWN/runs").await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
+                .header("x-waveos-client", "web")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn agent_routes_resolve_the_same_definition_as_the_core() {
+    let (root, app) = app().await;
+    let body = serde_json::json!({"id":"builder","name":"Builder","tier":"deep","model":{"command":["agent"]},"instructions":"Keep it small"});
+    let (status, _) = send_json(&app, "PUT", "/api/agents/builder", body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, snapshot) = get_json(&app, "/api/snapshot").await;
+    assert_eq!(snapshot["agents"][0]["revision"], 1);
+    let mut stale = snapshot["agents"][0].clone();
+    stale["name"] = "Renamed".into();
+    let (status, _) = send_json(&app, "PUT", "/api/agents/builder", stale.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(&app, "PUT", "/api/agents/builder", stale).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, detail) = get_json(&app, "/api/agents/builder").await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let config = wave_core::config::Config::load(root.path()).unwrap();
+    let resolved = wave_core::agents::AgentService::new(store)
+        .resolve("default", "builder", &config)
+        .await
+        .unwrap();
+    assert_eq!(detail["resolved"], serde_json::to_value(resolved).unwrap());
+    assert_eq!(detail["history"].as_array().unwrap().len(), 2);
+    let (status, _) = send_json(&app, "DELETE", "/api/agents/builder", serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, snapshot) = get_json(&app, "/api/snapshot").await;
+    assert!(snapshot["agents"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn loop_routes_publish_start_review_and_decide_once() {
+    let (root, app) = app().await;
+    let script = root.path().join(".waveos/agent.py");
+    std::fs::write(
+        &script,
+        "import sys,json,pathlib
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  pathlib.Path('result.txt').write_text('done')
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+",
+    )
+    .unwrap();
+    let mut config = wave_core::config::Config::load(root.path()).unwrap();
+    config.policy.strict_budget = false;
+    config.models.deep.command = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    std::fs::write(
+        root.path().join("waveos.toml"),
+        toml::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let invalid = serde_json::json!({"id":"ship","name":"Ship","prompt":"create result.txt","verify":[],"cost_ceiling_micros":1000,"token_budget":1000});
+    let (status, _) = send_json(&app, "POST", "/api/loops", invalid.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let mut valid = invalid;
+    valid["verify"] = serde_json::json!(["test", "-f", "result.txt"]);
+    let (status, published) = send_json(&app, "POST", "/api/loops", valid).await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    let (status, run) = send_json(
+        &app,
+        "POST",
+        "/api/loops/ship/start",
+        serde_json::json!({"request_id":"request-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let path = format!("/api/loop-runs/{}", run["id"].as_str().unwrap());
+    let detail = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let (_, detail) = get_json(&app, &path).await;
+            if detail["run"]["status"] != "running" {
+                break detail;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(detail["run"]["status"], "waiting", "{detail}");
+    assert_eq!(detail["run"]["iteration"], 1);
+    assert_eq!(detail["balance"]["available"]["tokens"], 1000);
+    assert_eq!(detail["steps"][1]["kind"], "verify");
+    let decision =
+        serde_json::json!({"revision":detail["run"]["revision"],"action":"approve","findings":""});
+    let (status, done) = send_json(&app, "POST", &format!("{path}/decide"), decision.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["outcome"], "done");
+    let (status, _) = send_json(&app, "POST", &format!("{path}/decide"), decision).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, listing) = get_json(&app, "/api/loops").await;
+    assert_eq!(listing["definitions"][0]["id"], "ship");
+    assert_eq!(listing["runs"][0]["outcome"], "done");
+}
+
+#[tokio::test]
+async fn legacy_agent_payloads_keep_fields_they_do_not_send() {
+    let (_root, app) = app().await;
+    let full = serde_json::json!({"id":"builder","name":"Builder","tier":"deep","model":{"command":["agent"]},"instructions":"Keep it small","limits":{"max_attempts":1,"timeout_secs":null}});
+    let (status, _) = send_json(&app, "PUT", "/api/agents/builder", full).await;
+    assert_eq!(status, StatusCode::OK);
+    let legacy = serde_json::json!({"id":"builder","name":"Renamed","description":"","tier":"deep","model":{"command":["agent"]}});
+    let (status, _) = send_json(&app, "PUT", "/api/agents/builder", legacy).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get_json(&app, "/api/agents/builder").await;
+    assert_eq!(detail["current"]["name"], "Renamed");
+    assert_eq!(detail["current"]["instructions"], "Keep it small");
+    assert_eq!(detail["current"]["limits"]["max_attempts"], 1);
+}
+
+#[tokio::test]
+async fn connection_routes_are_validated_and_oauth_state_must_match() {
+    let (_root, app) = app().await;
+    let (status, listing) = get_json(&app, "/api/connections").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listing["connections"], serde_json::json!([]));
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/connections",
+        serde_json::json!({"id":"work","extension":"missing","server":"api"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get_json(&app, "/api/connections/work").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/oauth/callback?state=forged&code=fixture")
+                .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn signed_webhooks_bypass_the_session_but_not_the_signature() {
+    let (root, app) = app().await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let mut template = wave_core::domain::Task::new("TEMPLATE".into(), "fixture".into(), 100, 100);
+    template.verify = vec!["true".into()];
+    store.insert(&template).await.unwrap();
+    store
+        .put_document(
+            "schedules",
+            "hook",
+            &serde_json::json!({"id":"hook","title":"fixture","task_id":"TEMPLATE","event":{"provider":"github","secret_env":"CARGO_PKG_NAME","events":["push"]},"interval_secs":60,"enabled":true,"max_runs":3,"remaining_micros":1000}),
+        )
+        .await
+        .unwrap();
+    let body = br#"{"ref":"main"}"#;
+    let key = std::env::var("CARGO_PKG_NAME").unwrap();
+    let signature: String = wave_core::security::hmac_sha256(key.as_bytes(), body)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let deliver = |signature: String, host: &str, origin: bool, body: Vec<u8>| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/hooks/github/hook")
+            .header("host", host)
+            .header("x-github-delivery", "delivery-1")
+            .header("x-github-event", "push")
+            .header("x-hub-signature-256", format!("sha256={signature}"));
+        if origin {
+            request = request.header("origin", "http://127.0.0.1:4321");
+        }
+        app.clone().oneshot(request.body(Body::from(body)).unwrap())
+    };
+    let host = "127.0.0.1:4321";
+    let status = deliver("00".into(), host, false, body.to_vec())
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let status = deliver(signature.clone(), "example.test", false, body.to_vec())
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let status = deliver(signature.clone(), host, true, body.to_vec())
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let status = deliver(signature.clone(), host, false, vec![0; 1_048_577])
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    for _ in 0..2 {
+        let status = deliver(signature.clone(), host, false, body.to_vec())
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    let automations =
+        wave_core::automations::AutomationService::new(root.path().to_owned(), store.clone());
+    assert_eq!(automations.firings("hook").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn delegation_and_handoff_routes_use_the_core_contracts() {
+    let (root, app) = app().await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let mut parent = wave_core::domain::Task::new("PARENT".into(), "parent".into(), 100, 100);
+    parent.verify = vec!["true".into()];
+    store.insert(&parent).await.unwrap();
+    let run = wave_core::runs::RunService::new(store.clone())
+        .start("PARENT", "first")
+        .await
+        .unwrap();
+    let uri = format!("/api/runs/{}/children", run.id);
+    let body = r#"{"request_id":"a","title":"part","prompt":"do it","verify":["true"],"cost_micros":10,"tokens":10}"#;
+    let (status, child) = call(&app, "POST", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    let (status, summary) = call(&app, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary["pending"], 1);
+    let (status, summary) = call(&app, "POST", &format!("{uri}/cancel"), None).await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    assert_eq!(summary["pending"], 0);
+    let (status, _) = call(&app, "POST", "/api/handoffs/0000/confirm", None).await;
+    assert_ne!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn memory_and_instance_routes_keep_provenance_and_pause() {
+    let (_root, app) = app().await;
+    let body = r#"{"id":"style","content":"small steps","selected":true,"expected_revision":null}"#;
+    let (status, note) = call(&app, "PUT", "/api/memory", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{note}");
+    assert_eq!(note["author"], "web");
+    let (status, _) = call(&app, "PUT", "/api/memory", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&app, "DELETE", "/api/memory/style?revision=1", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, notes) = call(&app, "GET", "/api/memory", None).await;
+    assert_eq!(notes, serde_json::json!([]));
+    let (status, instances) = call(&app, "GET", "/api/instances", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(instances, serde_json::json!([]));
+    let (status, _) = call(&app, "POST", "/api/instances/none/check", None).await;
+    assert_ne!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn overview_and_event_pages_share_ids_and_redact_details() {
+    let (root, app) = app().await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let secret = std::env::var("CARGO_PKG_NAME").unwrap();
+    store
+        .put_document(
+            "agents",
+            "custom",
+            &serde_json::json!({"model":{"api_key_env":"CARGO_PKG_NAME"}}),
+        )
+        .await
+        .unwrap();
+    let task = wave_core::domain::Task::new("TASK-1".into(), "fixture".into(), 100, 100);
+    store.insert(&task).await.unwrap();
+    let runs = wave_core::runs::RunService::new(store.clone());
+    let run = runs.start("TASK-1", "first").await.unwrap();
+    store
+        .transition(
+            "TASK-1",
+            wave_core::domain::State::Slicing,
+            Some(format!("stopped near {secret}")),
+        )
+        .await
+        .unwrap();
+    let (status, overview) = call(&app, "GET", "/api/overview", None).await;
+    assert_eq!(status, StatusCode::OK, "{overview}");
+    assert_eq!(overview["runs"][0]["id"], run.id.as_str());
+    assert!(!overview.to_string().contains(&secret), "{overview}");
+    let (status, page) = call(&app, "GET", "/api/domain-events?after=0&limit=900", None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["cursor"], overview["cursor"]);
+    assert!(
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["entity"]["id"] == run.id.as_str())
+    );
+    let (_, stale) = call(&app, "GET", "/api/domain-events?after=999", None).await;
+    assert_eq!(stale["resync_required"], true);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/domain-events/stream")
+                .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
+                .header("last-event-id", "999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("resync_required"));
+}

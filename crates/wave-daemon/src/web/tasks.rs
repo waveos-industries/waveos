@@ -1,5 +1,5 @@
 use super::*;
-use axum::extract::Path;
+use axum::extract::{Path, Query};
 use serde::Deserialize;
 use wave_core::{
     context::task_pack,
@@ -69,7 +69,10 @@ async fn dependencies(app: &Shared, task: &Task) -> Result<()> {
     }
     if let Some(id) = &task.agent {
         anyhow::ensure!(
-            app.store.document("agents", id).await?.is_some(),
+            wave_core::agents::AgentService::new(app.store.clone())
+                .get(&app.store.active_profile().await?.id, id)
+                .await?
+                .is_some(),
             "Agente não encontrado"
         );
     }
@@ -139,6 +142,35 @@ pub(super) async fn detail(
         "context_error": context.err(),
     });
     redactor.redact_json(&mut value);
+    Ok(Json(value))
+}
+
+pub(super) async fn runs(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let history = wave_core::contracts::run_history(&app.store, &id).await?;
+    let mut value = serde_json::to_value(history)?;
+    app.redactor().await?.redact_json(&mut value);
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+pub(super) struct PageQuery {
+    after: Option<u64>,
+    limit: Option<u32>,
+}
+
+pub(super) async fn turns(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Query(query): Query<PageQuery>,
+) -> ApiResult<Json<Value>> {
+    let page = wave_core::sessions::SessionService::new(app.store.clone())
+        .turns(&id, query.after, query.limit.unwrap_or(50))
+        .await?;
+    let mut value = serde_json::to_value(page)?;
+    app.redactor().await?.redact_json(&mut value);
     Ok(Json(value))
 }
 

@@ -178,3 +178,58 @@ for line in sys.stdin:
     let expected: Vec<String> = (0..200).map(|n| format!("{n};")).collect();
     assert_eq!(received, expected);
 }
+
+fn resumable_agent(directory: &std::path::Path, supported: &str) -> Vec<String> {
+    let script = directory.join("resume.py");
+    std::fs::write(
+        &script,
+        format!(
+            "import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={{'protocolVersion':1,'agentCapabilities':{{'loadSession':{supported}}}}}
+ elif m=='session/new':v={{'sessionId':'fresh'}}
+ elif m=='session/load':
+  print(json.dumps({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':'old','update':{{'sessionUpdate':'agent_message_chunk','content':{{'type':'text','text':'history'}}}}}}}}),flush=True)
+  v=None
+ elif m=='session/prompt':
+  print(json.dumps({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':r['params']['sessionId'],'update':{{'sessionUpdate':'agent_message_chunk','content':{{'type':'text','text':'continued '+r['params']['sessionId']}}}}}}}}),flush=True)
+  v={{'stopReason':'end_turn'}}
+ else:v={{}}
+ if 'id' in r:print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':v}}),flush=True)
+"
+        ),
+    )
+    .unwrap();
+    vec!["python3".into(), script.to_string_lossy().into_owned()]
+}
+
+#[tokio::test]
+async fn native_resume_requires_the_advertised_capability() {
+    let dir = tempfile::tempdir().unwrap();
+    for (supported, expected) in [("False", None), ("True", Some("continued old"))] {
+        let args = resumable_agent(dir.path(), supported);
+        let request = Request {
+            command: &args,
+            cwd: dir.path(),
+            prompt: "test",
+            model: "",
+            approved_tools: &[],
+            mcp_servers: &[],
+            timeout: Duration::from_secs(5),
+            output_limit: 1000,
+        };
+        let result = wave_acp::resume(request, "old").await;
+        match expected {
+            Some(output) => {
+                let response = result.unwrap();
+                assert_eq!(response.output, output);
+                assert!(response.resumable);
+            }
+            None => assert!(matches!(
+                result.err().unwrap(),
+                wave_acp::Error::ResumeUnsupported
+            )),
+        }
+    }
+}

@@ -6,6 +6,7 @@ pub mod mcp_probe;
 pub mod oauth;
 pub mod registry;
 pub mod resolve;
+pub mod resources;
 pub mod runtime;
 pub mod secrets;
 pub mod trust;

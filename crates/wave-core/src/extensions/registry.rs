@@ -276,6 +276,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        super::resources::activate(&mut tx, &record.name, &record.manifest).await?;
         tx.commit().await?;
         self.touch();
         Ok(outcome)
@@ -360,6 +361,7 @@ impl Store {
                 disabled.push(profile);
             }
         }
+        super::resources::activate(&mut tx, &record.name, &record.manifest).await?;
         tx.commit().await?;
         self.touch();
         Ok(disabled)
@@ -441,6 +443,14 @@ impl Store {
     pub async fn detach_extension(&self, name: &str, profile_id: &str) -> Result<bool> {
         validate_profile_scope(profile_id)?;
         let mut tx = self.writer().begin_with("BEGIN IMMEDIATE").await?;
+        let others: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM extension_installations WHERE extension_name = ? AND profile_id <> ?",
+        )
+        .bind(name)
+        .bind(profile_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        super::resources::deactivate(&mut tx, name, profile_id, others == 0).await?;
         sqlx::query("DELETE FROM extension_inputs WHERE extension_name = ? AND profile_id = ?")
             .bind(name)
             .bind(profile_id)

@@ -6,10 +6,12 @@ use super::{
         ALL_PROFILES, ExtensionRecord, InputValue, InstallOutcome, Installation, missing_required,
         normalize_input, validate_profile_scope,
     },
+    resources,
     trust::{Tier, check_install},
 };
 use crate::{Error, Result, config::Trust, store::Store};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +35,7 @@ pub struct PreviewResponse {
     pub artifact_digest: String,
     pub review_digest: String,
     pub requires_unverified_opt_in: bool,
+    pub required_connections: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,7 +108,15 @@ pub struct ExtensionView {
     pub missing_required_inputs: Vec<String>,
 }
 
+fn consent_digest(manifest: &Manifest, tree_digest: &str) -> Result<String> {
+    let reviewed = format!("{}:{tree_digest}", manifest.review_digest()?);
+    Ok(format!("{:x}", Sha256::digest(reviewed.as_bytes())))
+}
+
 async fn prune_unreferenced(cache: &Cache, store: &Store) -> Result<usize> {
+    if store.any_active_run().await? {
+        return Ok(0);
+    }
     let referenced = store.referenced_roots().await?;
     cache.prune(referenced).await.map_err(|error| {
         Error::Invalid(format!(
@@ -127,8 +138,9 @@ pub async fn preview_install(root: &Path, request: &PreviewRequest) -> Result<Pr
         .stage(&request.source, request.expected_digest.as_deref())
         .await?;
     let manifest = load(&staged.path)?;
-    let review_digest = manifest.review_digest()?;
+    let review_digest = consent_digest(&manifest, &staged.tree_digest)?;
     Ok(PreviewResponse {
+        required_connections: resources::required_connections(&manifest),
         manifest,
         tier: request.tier,
         tree_digest: staged.tree_digest,
@@ -158,7 +170,7 @@ pub async fn install(
             return Err(discard(&cache, store, error).await);
         }
     };
-    let review_digest = manifest.review_digest()?;
+    let review_digest = consent_digest(&manifest, &staged.tree_digest)?;
     if let Err(error) = check_install(
         request.tier,
         trust,
@@ -239,7 +251,7 @@ pub async fn update(
         ));
         return Err(discard(&cache, store, error).await);
     }
-    let review_digest = manifest.review_digest()?;
+    let review_digest = consent_digest(&manifest, &staged.tree_digest)?;
     if let Err(error) = check_install(
         request.tier,
         trust,
@@ -247,6 +259,15 @@ pub async fn update(
         request.confirm_review_digest.as_deref(),
         &review_digest,
     ) {
+        return Err(discard(&cache, store, error).await);
+    }
+
+    let expanded = resources::expansion(&previous.manifest, &manifest);
+    if !expanded.is_empty() && request.confirm_review_digest.is_none() {
+        let error = Error::Invalid(format!(
+            "This update adds or changes capabilities and needs approval of its preview digest: {}",
+            expanded.join(", ")
+        ));
         return Err(discard(&cache, store, error).await);
     }
 
