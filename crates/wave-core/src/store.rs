@@ -1,13 +1,26 @@
 use crate::{
     Error, Result,
+    budget::UsageLimit,
     domain::{Evidence, State, Task},
+    supervision::Fence,
 };
 use sqlx::{
-    Connection, Row, SqliteConnection, SqlitePool,
+    Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 use tokio::sync::watch;
+
+const INSERT_EVENT: &str = "INSERT INTO events (task_id, kind, payload, run_id, attempt, turn_id) \
+     VALUES (?1, ?2, ?3, \
+         (SELECT id FROM runs WHERE task_id = ?1 AND status = 'active'), \
+         (SELECT json_extract(tasks.payload, '$.attempts') FROM tasks \
+             JOIN runs ON runs.task_id = tasks.id AND runs.status = 'active' \
+             WHERE tasks.id = ?1), \
+         (SELECT turns.id FROM turns \
+             JOIN sessions ON sessions.id = turns.session_id \
+             JOIN runs ON runs.id = sessions.run_id AND runs.status = 'active' \
+             WHERE runs.task_id = ?1 AND turns.status = 'active'))";
 
 #[derive(Clone)]
 pub struct Store {
@@ -16,6 +29,7 @@ pub struct Store {
     options: SqliteConnectOptions,
     changes: Arc<watch::Sender<u64>>,
     cancels: Arc<watch::Sender<BTreeSet<String>>>,
+    fence: Option<Arc<Fence>>,
 }
 
 pub struct ChangeProbe {
@@ -61,8 +75,10 @@ impl Store {
             options,
             changes: Arc::new(changes),
             cancels: Arc::new(cancels),
+            fence: None,
         };
         store.ensure_local_catalog(root).await?;
+        store.import_agent_documents().await?;
         Ok(store)
     }
 
@@ -72,6 +88,21 @@ impl Store {
 
     pub(crate) fn writer(&self) -> &SqlitePool {
         &self.writer
+    }
+
+    pub(crate) fn fenced(&self, fence: Fence) -> Self {
+        Self {
+            fence: Some(Arc::new(fence)),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) async fn begin(&self) -> Result<Transaction<'static, Sqlite>> {
+        let mut tx = self.writer.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(fence) = &self.fence {
+            fence.check(&mut tx).await?;
+        }
+        Ok(tx)
     }
 
     pub(crate) fn touch(&self) {
@@ -255,20 +286,22 @@ impl Store {
     }
 
     pub async fn save(&self, task: &Task) -> Result<()> {
+        let mut tx = self.begin().await?;
         let result = sqlx::query("UPDATE tasks SET payload = ? WHERE id = ?")
             .bind(serde_json::to_string(task)?)
             .bind(&task.id)
-            .execute(&self.writer)
+            .execute(&mut *tx)
             .await?;
         if result.rows_affected() != 1 {
             return Err(Error::Invalid("Task disappeared".into()));
         }
+        tx.commit().await?;
         self.touch();
         Ok(())
     }
 
     pub async fn transition(&self, id: &str, next: State, reason: Option<String>) -> Result<Task> {
-        let mut tx = self.writer.begin().await?;
+        let mut tx = self.begin().await?;
         let row = sqlx::query("SELECT payload FROM tasks WHERE id = ?")
             .bind(id)
             .fetch_one(&mut *tx)
@@ -280,6 +313,9 @@ impl Store {
                 "Invalid transition {:?} -> {next:?}",
                 task.state
             )));
+        }
+        if next == State::Done {
+            crate::delegation::refuse_unfinished_children(&mut tx, id).await?;
         }
         task.state = next;
         task.reason = reason;
@@ -293,8 +329,9 @@ impl Store {
         if result.rows_affected() != 1 {
             return Err(Error::Invalid("Concurrent state transition".into()));
         }
-        sqlx::query("INSERT INTO events (task_id, kind, payload) VALUES (?, 'state', ?)")
+        sqlx::query(INSERT_EVENT)
             .bind(id)
+            .bind("state")
             .bind(&payload)
             .execute(&mut *tx)
             .await?;
@@ -306,12 +343,17 @@ impl Store {
     pub async fn reserve(&self, id: &str, cost: u64, tokens: u64) -> Result<()> {
         let cost = i64::try_from(cost).map_err(|_| Error::Invalid("Cost overflow".into()))?;
         let tokens = i64::try_from(tokens).map_err(|_| Error::Invalid("Token overflow".into()))?;
+        let mut tx = self.begin().await?;
         let result = sqlx::query(
             "UPDATE tasks SET reserved_cost = ?, reserved_tokens = ? \
              WHERE id = ? AND reserved_cost = 0 AND reserved_tokens = 0 \
              AND json_extract(payload, '$.spent_micros') + ? \
+                 + (SELECT COALESCE(SUM(COALESCE(actual_cost, held_cost)), 0) \
+                    FROM run_relations WHERE parent_task_id = tasks.id) \
                  <= json_extract(payload, '$.cost_ceiling_micros') \
              AND json_extract(payload, '$.used_tokens') + ? \
+                 + (SELECT COALESCE(SUM(COALESCE(actual_tokens, held_tokens)), 0) \
+                    FROM run_relations WHERE parent_task_id = tasks.id) \
                  <= json_extract(payload, '$.token_budget')",
         )
         .bind(cost)
@@ -319,13 +361,23 @@ impl Store {
         .bind(id)
         .bind(cost)
         .bind(tokens)
-        .execute(&self.writer)
+        .execute(&mut *tx)
         .await?;
         if result.rows_affected() != 1 {
             return Err(Error::Invalid(
                 "Budget exhausted or another call is reserved".into(),
             ));
         }
+        crate::budget::reserve_for_task(
+            &mut tx,
+            id,
+            UsageLimit {
+                cost_micros: cost.unsigned_abs(),
+                tokens: tokens.unsigned_abs(),
+            },
+        )
+        .await?;
+        tx.commit().await?;
         self.touch();
         Ok(())
     }
@@ -333,6 +385,18 @@ impl Store {
     pub async fn settle(&self, id: &str, cost: u64, tokens: u64) -> Result<()> {
         let cost = i64::try_from(cost).map_err(|_| Error::Invalid("Cost overflow".into()))?;
         let tokens = i64::try_from(tokens).map_err(|_| Error::Invalid("Token overflow".into()))?;
+        let mut tx = self.begin().await?;
+        sqlx::query(
+            "INSERT INTO run_usage (run_id, attempt, cost_micros, tokens) \
+             SELECT runs.id, json_extract(tasks.payload, '$.attempts'), ?, ? \
+             FROM tasks JOIN runs ON runs.task_id = tasks.id AND runs.status = 'active' \
+             WHERE tasks.id = ? AND (tasks.reserved_tokens > 0 OR tasks.reserved_cost > 0)",
+        )
+        .bind(cost)
+        .bind(tokens)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         let result = sqlx::query(
             "UPDATE tasks SET payload = json_set(payload, \
                  '$.spent_micros', json_extract(payload, '$.spent_micros') + ?, \
@@ -343,16 +407,29 @@ impl Store {
         .bind(cost)
         .bind(tokens)
         .bind(id)
-        .execute(&self.writer)
+        .execute(&mut *tx)
         .await?;
         if result.rows_affected() != 1 {
             return Err(Error::Invalid("No active reservation to settle".into()));
         }
+        crate::budget::settle_for_task(&mut tx, id, Some((cost, tokens))).await?;
+        tx.commit().await?;
         self.touch();
         Ok(())
     }
 
     pub async fn settle_reserved(&self, id: &str) -> Result<()> {
+        let mut tx = self.begin().await?;
+        sqlx::query(
+            "INSERT INTO run_usage (run_id, attempt, cost_micros, tokens) \
+             SELECT runs.id, json_extract(tasks.payload, '$.attempts'), \
+                 tasks.reserved_cost, tasks.reserved_tokens \
+             FROM tasks JOIN runs ON runs.task_id = tasks.id AND runs.status = 'active' \
+             WHERE tasks.id = ? AND (tasks.reserved_tokens > 0 OR tasks.reserved_cost > 0)",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "UPDATE tasks SET payload = json_set(payload, \
                  '$.spent_micros', json_extract(payload, '$.spent_micros') + reserved_cost, \
@@ -360,19 +437,24 @@ impl Store {
              reserved_cost = 0, reserved_tokens = 0 WHERE id = ?",
         )
         .bind(id)
-        .execute(&self.writer)
+        .execute(&mut *tx)
         .await?;
+        crate::budget::settle_for_task(&mut tx, id, None).await?;
+        tx.commit().await?;
         self.touch();
         Ok(())
     }
 
     pub async fn record(&self, id: &str, kind: &str, value: &impl serde::Serialize) -> Result<()> {
-        sqlx::query("INSERT INTO events (task_id, kind, payload) VALUES (?, ?, ?)")
+        let payload = serde_json::to_string(value)?;
+        let mut tx = self.begin().await?;
+        sqlx::query(INSERT_EVENT)
             .bind(id)
             .bind(kind)
-            .bind(serde_json::to_string(value)?)
-            .execute(&self.writer)
+            .bind(payload)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -395,7 +477,8 @@ impl Store {
 
     pub async fn events(&self, id: &str) -> Result<Vec<serde_json::Value>> {
         sqlx::query(
-            "SELECT seq, kind, payload, created_at FROM events WHERE task_id = ? ORDER BY seq",
+            "SELECT seq, kind, payload, created_at, run_id, attempt, turn_id FROM events \
+             WHERE task_id = ? ORDER BY seq",
         )
         .bind(id)
         .fetch_all(&self.reader)
@@ -407,6 +490,9 @@ impl Store {
                 "kind": row.try_get::<String, _>("kind")?,
                 "payload": serde_json::from_str::<serde_json::Value>(row.try_get("payload")?)?,
                 "created_at": row.try_get::<String, _>("created_at")?,
+                "run_id": row.try_get::<Option<String>, _>("run_id")?,
+                "attempt": row.try_get::<Option<i64>, _>("attempt")?,
+                "turn_id": row.try_get::<Option<String>, _>("turn_id")?,
             }))
         })
         .collect()

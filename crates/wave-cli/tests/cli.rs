@@ -199,3 +199,188 @@ fn extension_and_marketplace_cli_commands_work_end_to_end() {
             .success()
     );
 }
+
+#[test]
+fn run_history_is_listed_for_a_task() {
+    let root = initialized_root();
+    assert!(
+        wave(root.path(), &["task", "add", "fixture", "--id", "TASK-1"])
+            .status
+            .success()
+    );
+    assert!(
+        !wave(root.path(), &["task", "run", "TASK-1"])
+            .status
+            .success()
+    );
+    let runs = wave(root.path(), &["task", "runs", "TASK-1"]);
+    assert!(
+        runs.status.success(),
+        "{}",
+        String::from_utf8_lossy(&runs.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&runs.stdout).unwrap();
+    assert_eq!(value["runs"][0]["run"]["outcome"], "failed");
+    assert!(
+        !wave(root.path(), &["session", "turns", "SES-missing"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn agents_are_published_resolved_and_deleted() {
+    let root = initialized_root();
+    let file = root.path().join("agent.json");
+    std::fs::write(
+        &file,
+        r#"{"id":"builder","name":"Builder","tier":"deep","model":{"command":["agent"]},"instructions":"Keep it small"}"#,
+    )
+    .unwrap();
+    let published = wave(root.path(), &["agent", "publish", file.to_str().unwrap()]);
+    assert!(
+        published.status.success(),
+        "{}",
+        String::from_utf8_lossy(&published.stderr)
+    );
+    let conflict = wave(root.path(), &["agent", "publish", file.to_str().unwrap()]);
+    assert!(!conflict.status.success());
+    let resolved = wave(root.path(), &["agent", "resolve", "builder"]);
+    let value: serde_json::Value = serde_json::from_slice(&resolved.stdout).unwrap();
+    assert_eq!(value["revision"], 1);
+    assert_eq!(value["instructions"], "Keep it small");
+    assert!(
+        wave(root.path(), &["agent", "delete", "builder"])
+            .status
+            .success()
+    );
+    assert!(
+        !wave(root.path(), &["agent", "resolve", "builder"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn loops_are_published_started_and_inspected() {
+    let root = initialized_root();
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("loop.json");
+    std::fs::write(
+        &file,
+        r#"{"id":"check","name":"Check","prompt":"keep it green","verify":["true"],"cost_ceiling_micros":1000,"token_budget":1000}"#,
+    )
+    .unwrap();
+    let published = wave(root.path(), &["loop", "publish", file.to_str().unwrap()]);
+    assert!(
+        published.status.success(),
+        "{}",
+        String::from_utf8_lossy(&published.stderr)
+    );
+    let started = wave(root.path(), &["loop", "start", "check", "request-1"]);
+    let value: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(value["outcome"], "no_op", "{value}");
+    let shown = wave(
+        root.path(),
+        &["loop", "show", value["id"].as_str().unwrap()],
+    );
+    let detail: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(detail["balance"]["limit"]["tokens"], 1000);
+    assert!(
+        !wave(root.path(), &["loop", "approve", "missing", "1"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn connections_are_managed_from_the_command_line() {
+    let root = initialized_root();
+    let listed = wave(root.path(), &["connection", "list"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(value, serde_json::json!([]));
+    assert!(
+        !wave(
+            root.path(),
+            &["connection", "bind", "work", "missing", "api"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !wave(root.path(), &["connection", "inspect", "work"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn automations_are_managed_and_listed_from_the_cli() {
+    let root = initialized_root();
+    assert!(
+        wave(
+            root.path(),
+            &[
+                "task",
+                "add",
+                "template",
+                "--id",
+                "TEMPLATE",
+                "--verify",
+                r#"["true"]"#,
+            ],
+        )
+        .status
+        .success()
+    );
+    let path = root.path().join("nightly.json");
+    std::fs::write(
+        &path,
+        r#"{"id":"nightly","title":"Nightly","task_id":"TEMPLATE","interval_secs":60,"enabled":true,"max_runs":2,"remaining_micros":100000000}"#,
+    )
+    .unwrap();
+    let set = wave(root.path(), &["automation", "set", path.to_str().unwrap()]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    assert!(
+        wave(root.path(), &["automation", "disable", "nightly"])
+            .status
+            .success()
+    );
+    let list = wave(root.path(), &["automation", "list"]);
+    let value: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(value[0]["enabled"], false);
+    let history = wave(root.path(), &["automation", "history", "nightly"]);
+    let value: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert_eq!(value["firings"], serde_json::json!([]));
+}

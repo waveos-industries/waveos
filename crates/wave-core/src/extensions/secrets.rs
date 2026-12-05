@@ -92,6 +92,16 @@ impl SecretStore {
         }
     }
 
+    pub fn writable(&self) -> bool {
+        match &self.backend {
+            #[cfg(target_os = "macos")]
+            Backend::Keychain { .. } => true,
+            #[cfg(not(target_os = "macos"))]
+            Backend::Unsupported => false,
+            Backend::Memory(_) => true,
+        }
+    }
+
     pub async fn set(&self, key: &str, value: &str) -> Result<()> {
         validate_secret_key(key)?;
         if value.is_empty() || value.len() > MAX_SECRET_BYTES || value.chars().any(char::is_control)

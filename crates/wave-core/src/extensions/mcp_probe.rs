@@ -60,18 +60,7 @@ pub async fn probe_extension(
     let resolved = resolve_extension_for_profile(store, name, profile_id, secrets).await?;
     let mut servers = Vec::with_capacity(resolved.mcp_servers.len());
     for server in &resolved.mcp_servers {
-        let probe = match server {
-            McpServer::Stdio {
-                name,
-                command,
-                args,
-                env,
-            } => probe_stdio(name, command, args, env, &resolved, timeout).await,
-            McpServer::Http { name, url, headers } => {
-                probe_http(name, url, headers, &resolved, timeout).await
-            }
-        };
-        servers.push(probe);
+        servers.push(probe_one(server, &resolved, timeout).await);
     }
     let ok = !servers.is_empty() && servers.iter().all(|s| s.ok);
     Ok(ExtensionProbeResult {
@@ -79,6 +68,44 @@ pub async fn probe_extension(
         ok,
         servers,
     })
+}
+
+pub async fn probe_server(
+    store: &Store,
+    extension: &str,
+    server: &str,
+    profile_id: &str,
+    secrets: &SecretStore,
+    timeout: Duration,
+) -> Result<McpServerProbe> {
+    let resolved = resolve_extension_for_profile(store, extension, profile_id, secrets).await?;
+    let runtime_name = format!("{extension}-{server}");
+    let found = resolved
+        .mcp_servers
+        .iter()
+        .find(|candidate| match candidate {
+            McpServer::Stdio { name, .. } | McpServer::Http { name, .. } => *name == runtime_name,
+        })
+        .ok_or_else(|| Error::Invalid(format!("Unknown MCP server: {extension}/{server}")))?;
+    Ok(probe_one(found, &resolved, timeout).await)
+}
+
+async fn probe_one(
+    server: &McpServer,
+    resolved: &ResolvedProfile,
+    timeout: Duration,
+) -> McpServerProbe {
+    match server {
+        McpServer::Stdio {
+            name,
+            command,
+            args,
+            env,
+        } => probe_stdio(name, command, args, env, resolved, timeout).await,
+        McpServer::Http { name, url, headers } => {
+            probe_http(name, url, headers, resolved, timeout).await
+        }
+    }
 }
 
 struct StdioGuard {

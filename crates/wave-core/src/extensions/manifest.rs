@@ -1,3 +1,4 @@
+use super::resources::Resource;
 use crate::{Error, Result, config::validate_endpoint, store::validate_id};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -97,6 +98,12 @@ pub struct Diagnostic {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
+    #[serde(default = "first_schema")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub requires_waveos: Option<String>,
+    #[serde(default)]
+    pub resources: Vec<Resource>,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -105,6 +112,10 @@ pub struct Manifest {
     pub skills: Vec<Skill>,
     pub mcp_servers: Vec<McpServer>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+fn first_schema() -> u32 {
+    1
 }
 
 impl Manifest {

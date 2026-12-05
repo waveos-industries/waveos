@@ -1,4 +1,4 @@
-import type { Task, TaskState } from './types';
+import type { RunOutcome, Task, TaskState } from './types';
 export const activeStates: TaskState[] = ['Slicing', 'Routing', 'InProgress', 'Verifying'];
 export const stateNames: Record<TaskState, string> = { Planned: 'Planejada', Slicing: 'Preparando contexto', Routing: 'Selecionando agente', InProgress: 'Em execução', Verifying: 'Verificando', NeedsYou: 'Precisa de você', Done: 'Concluída', Canceled: 'Cancelada' };
 export const columns = [
@@ -11,3 +11,32 @@ export const columns = [
 export const usd = (micros: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(micros / 1_000_000);
 export function filtered(tasks: Task[], search: string) { const term = search.trim().toLocaleLowerCase(); return tasks.filter(task => `${task.title} ${task.id} ${task.prompt}`.toLocaleLowerCase().includes(term)); }
 export function command(value: string): string[] { const result: unknown = JSON.parse(value); if (!Array.isArray(result) || !result.length || result.some(item => typeof item !== 'string') || !result[0].trim()) throw new Error('Use uma lista JSON de argumentos, como ["cargo", "test"].'); return result as string[]; }
+export const runOutcome = (outcome: RunOutcome | null) => outcome === null ? 'Em andamento' : { done: 'Verificada', failed: 'Falhou', canceled: 'Cancelada', uncertain: 'Incerta · revisar workspace' }[outcome];
+export function references(value: string): string[] | null { const items = value.split(',').map(item => item.trim()).filter(Boolean); return items.length ? items : null; }
+export const clockTime = (millis: number | null) => millis ? new Date(millis).toLocaleString('pt-BR') : 'sem registro';
+const loopOutcomes = { done: 'Concluído', no_op: 'Já satisfeito', blocked: 'Rejeitado', failed: 'Falhou', exhausted: 'Limite atingido', stalled: 'Sem progresso', canceled: 'Cancelado' };
+export function loopStatus(run: { status: string; outcome: keyof typeof loopOutcomes | null }): string {
+  if (run.outcome) return loopOutcomes[run.outcome];
+  return run.status === 'waiting' ? 'Aguardando você' : 'Em execução';
+}
+export const connectionState = (state: string) => ({ disconnected: 'Desconectada', connected: 'Conectada', expired: 'Expirada · reconecte', degraded: 'Com problema', unsupported: 'Não suportada nesta plataforma' } as Record<string, string>)[state] ?? state;
+export const resourceIds = (resources: { kind: string; id: string }[] | undefined, kind: string) => resources?.filter(resource => resource.kind === kind).map(resource => resource.id).join(', ') || 'Nenhum';
+export const firingSummary = (firing: { status: string; missed: number; attempts: number; target_id: string | null; error: string | null }) => [
+  firing.status === 'dispatched' ? 'Iniciada' : firing.status === 'failed' ? 'Falhou' : 'Pendente',
+  firing.target_id,
+  firing.attempts ? `${firing.attempts} tentativa(s) com falha` : null,
+  firing.missed ? `${firing.missed} horário(s) pulado(s)` : null,
+  firing.error,
+].filter(Boolean).join(' · ');
+const checkinLabels: Record<string, string> = { quiet: 'Sem novidades', reported: 'Relatório', proposed: 'Proposta criada', failed: 'Falhou; os itens serão lidos de novo', approved: 'Proposta aprovada' };
+export const checkinSummary = (checkin: { outcome: string | null; items: string[] }) => [checkin.outcome ? checkinLabels[checkin.outcome] ?? checkin.outcome : 'Interrompida', checkin.items.join(', ')].filter(Boolean).join(' · ');
+const phaseLabels = { pending: 'Pendente', active: 'Em andamento', waiting: 'Aguardando', finished: 'Encerrado' };
+const waitingLabels = { approval: 'sua aprovação', review: 'sua revisão', connection: 'conexão' };
+const healthLabels = { healthy: 'sinal normal', quiet: 'agente em silêncio', lease_expired: 'responsável sem sinal' };
+export const statusSummary = (status: { phase: keyof typeof phaseLabels; waiting_on: keyof typeof waitingLabels | null; health: keyof typeof healthLabels | null; outcome: string | null }) => [
+  status.waiting_on ? `Aguardando ${waitingLabels[status.waiting_on]}` : phaseLabels[status.phase],
+  status.outcome,
+  status.health ? healthLabels[status.health] : null,
+].filter(Boolean).join(' · ');
+export const idPattern = '[A-Za-z0-9_\\-]+';
+export const instanceAgents = <T extends { revision?: number; model: { transport: string } }>(agents: T[]) => agents.filter(agent => agent.revision !== undefined && agent.model.transport === 'openai');

@@ -23,11 +23,21 @@ impl Redactor {
 
     pub async fn for_config(config: &Config, store: &Store) -> Result<Self> {
         let agents = store.documents("agents").await?;
-        let names = Self::model_names(config).chain(
-            agents
-                .iter()
-                .filter_map(|agent| agent.pointer("/model/api_key_env").and_then(Value::as_str)),
-        );
+        let published = store.agent_credential_envs().await?;
+        let hooks: Vec<String> = store
+            .documents("schedules")
+            .await?
+            .iter()
+            .filter_map(|schedule| schedule.pointer("/event/secret_env")?.as_str())
+            .map(str::to_owned)
+            .collect();
+        let names =
+            Self::model_names(config)
+                .chain(agents.iter().filter_map(|agent| {
+                    agent.pointer("/model/api_key_env").and_then(Value::as_str)
+                }))
+                .chain(published.iter().map(String::as_str))
+                .chain(hooks.iter().map(String::as_str));
         Ok(Self::from_env(names))
     }
 

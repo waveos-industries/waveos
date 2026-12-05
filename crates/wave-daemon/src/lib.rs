@@ -6,18 +6,24 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::{Notify, OwnedSemaphorePermit, Semaphore},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
 };
 use wave_core::{
+    automations::{AutomationService, Target},
+    checkins::CheckinService,
     config::Config,
+    contracts::SnapshotService,
+    delegation::cancel_task,
     domain::State,
     engine::Engine,
+    events::{EventScope, EventStore},
+    loops::LoopService,
     project,
     redaction::Redactor,
     store::{Store, validate_id},
@@ -36,6 +42,13 @@ impl Drop for SocketGuard {
 enum Request {
     Ping,
     Status,
+    Overview,
+    DomainEvents {
+        #[serde(default)]
+        after: Option<u64>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
     Events {
         id: String,
     },
@@ -62,6 +75,12 @@ enum Outcome {
     Reply(Value),
     Run(Admitted),
     Shutdown,
+}
+
+enum Fired {
+    Task(Admitted),
+    Loop(String, OwnedSemaphorePermit),
+    Checkin(String, String, OwnedSemaphorePermit),
 }
 
 struct Admitted {
@@ -104,6 +123,22 @@ impl Daemon {
         let reply = match request {
             Request::Ping => json!({"ok":true,"version":env!("CARGO_PKG_VERSION")}),
             Request::Status => json!({"ok":true,"tasks":self.store.list().await?}),
+            Request::Overview => {
+                let scope = EventScope::profile(&self.store.active_profile_id().await?);
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+                let snapshot = SnapshotService::new(self.store.clone())
+                    .read(&scope, i64::try_from(now)?)
+                    .await?;
+                self.redacted(json!({"ok":true,"overview":snapshot}))
+                    .await?
+            }
+            Request::DomainEvents { after, limit } => {
+                let scope = EventScope::profile(&self.store.active_profile_id().await?);
+                let page = EventStore::new(self.store.clone())
+                    .read(&scope, after, limit.unwrap_or(100))
+                    .await?;
+                self.redacted(json!({"ok":true,"page":page})).await?
+            }
             Request::Events { id } => {
                 validate_id(&id)?;
                 json!({"ok":true,"events":self.store.events(&id).await?})
@@ -128,6 +163,13 @@ impl Daemon {
             Request::Shutdown => return Ok(Outcome::Shutdown),
         };
         Ok(Outcome::Reply(reply))
+    }
+
+    async fn redacted(&self, mut value: Value) -> Result<Value> {
+        Redactor::for_config(&self.config, &self.store)
+            .await?
+            .redact_json(&mut value);
+        Ok(value)
     }
 
     async fn admit(&self, id: String) -> Result<Admitted> {
@@ -161,6 +203,71 @@ impl Daemon {
         result
     }
 
+    async fn schedule(&self, fired: &mpsc::UnboundedSender<Fired>) -> Result<()> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())?;
+        AutomationService::new(self.root.clone(), self.store.clone())
+            .run_once(now, |target| async move {
+                let admitted = match target {
+                    Target::Task(id) => self.admit(id).await.map(Fired::Task),
+                    Target::Loop(id) => self
+                        .runs
+                        .clone()
+                        .try_acquire_owned()
+                        .map(|permit| Fired::Loop(id, permit))
+                        .map_err(anyhow::Error::from),
+                };
+                match admitted {
+                    Ok(job) => fired.send(job).map_err(|error| error.to_string()),
+                    Err(error) => Err(self.redact(&error).await),
+                }
+            })
+            .await?;
+        let checkins =
+            CheckinService::new(self.root.clone(), self.config.clone(), self.store.clone());
+        for (instance, firing) in checkins.claim_due(now).await? {
+            if let Ok(permit) = self.runs.clone().try_acquire_owned() {
+                fired.send(Fired::Checkin(instance, firing, permit))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_fired(&self, fired: Fired) {
+        let (id, result) = match fired {
+            Fired::Task(admitted) => (admitted.id.clone(), self.execute(&admitted).await),
+            Fired::Loop(id, _permit) => {
+                let loops =
+                    LoopService::new(self.root.clone(), self.config.clone(), self.store.clone());
+                let result = loops.drive(&id).await.map(|_| ()).map_err(Into::into);
+                (id, result)
+            }
+            Fired::Checkin(instance, firing, _permit) => {
+                let checkins =
+                    CheckinService::new(self.root.clone(), self.config.clone(), self.store.clone());
+                let result = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(anyhow::Error::from);
+                let result = match result {
+                    Ok(now) => checkins
+                        .evaluate(&instance, &firing, now.as_secs())
+                        .await
+                        .map(|_| ())
+                        .map_err(Into::into),
+                    Err(error) => Err(error),
+                };
+                (instance, result)
+            }
+        };
+        if let Err(error) = result {
+            eprintln!(
+                "wave-daemon: automation target {id} failed: {}",
+                self.redact(&error).await
+            );
+        }
+    }
+
     async fn redact(&self, error: &anyhow::Error) -> String {
         match Redactor::for_config(&self.config, &self.store).await {
             Ok(redactor) => redactor.redact(&format!("{error:#}")),
@@ -192,8 +299,20 @@ pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
     let permits = Arc::new(Semaphore::new(32));
     let mut clients = JoinSet::new();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let (fired, mut jobs) = mpsc::unbounded_channel();
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = ticker.tick() => {
+                if let Err(error) = daemon.schedule(&fired).await {
+                    eprintln!("wave-daemon: scheduler failed: {}", daemon.redact(&error).await);
+                }
+            }
+            Some(job) = jobs.recv() => {
+                let daemon = daemon.clone();
+                clients.spawn(async move { daemon.run_fired(job).await });
+            }
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
@@ -306,19 +425,5 @@ async fn write_response(writer: &mut (impl AsyncWriteExt + Unpin), response: Val
 }
 
 pub async fn cancel(root: &Path, store: &Store, id: &str) -> Result<()> {
-    validate_id(id)?;
-    let task = store.get(id).await?;
-    if task.state.active() {
-        store.request_cancel(id);
-        tokio::fs::create_dir_all(root.join(".waveos/cancel")).await?;
-        tokio::fs::write(root.join(".waveos/cancel").join(id), b"cancel").await?;
-    } else if matches!(task.state, State::Planned | State::NeedsYou) {
-        let _lock = Lock::acquire(&root.join(format!(".waveos/locks/task-{id}.lock")))?;
-        store
-            .transition(id, State::Canceled, Some("Canceled by user".into()))
-            .await?;
-    } else {
-        bail!("Task is already terminal");
-    }
-    Ok(())
+    Ok(cancel_task(root, store, id).await?)
 }

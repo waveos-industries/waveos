@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, Bot, CircleDollarSign, FolderGit2, GitBranch, Home, ListTodo, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, Sparkles, SplitSquareHorizontal, Store, Sun, Terminal as TerminalIcon, Timer, Waves, X, type LucideIcon } from 'lucide-react';
+import { Activity, Bell, Bot, Cable, CircleDollarSign, FolderGit2, GitBranch, Home, ListTodo, MessageSquare, Moon, PanelLeftClose, PanelLeftOpen, Plus, Repeat, Search, Settings2, Sparkles, SplitSquareHorizontal, Store, Sun, Terminal as TerminalIcon, Timer, Waves, X, type LucideIcon } from 'lucide-react';
 import { api, useSnapshot } from './api';
 import { Dialog, Empty, ErrorBox, IconButton, Loading } from './components';
 import { Dashboard } from './dashboard';
@@ -8,6 +8,9 @@ import { TaskForm } from './task-form';
 import { Agents } from './agents';
 import { Marketplace } from './marketplace';
 import { Automations } from './automations';
+import { Loops } from './loops';
+import { Connections } from './connections';
+import { Operations } from './overview';
 import { Budget, Settings, PlanDialog } from './settings';
 import { Files, Terminal, Worktrees } from './workspace';
 import { filtered } from './model';
@@ -19,6 +22,9 @@ const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] 
   { id: 'tasks', title: 'Tarefas', icon: ListTodo },
   { id: 'agents', title: 'Agentes', icon: Bot },
   { id: 'marketplace', title: 'Marketplace', icon: Store },
+  { id: 'loops', title: 'Loops', icon: Repeat },
+  { id: 'connections', title: 'Conexões', icon: Cable },
+  { id: 'operations', title: 'Operação', icon: Activity },
   { id: 'automations', title: 'Automações', icon: Timer },
   { id: 'worktrees', title: 'Workspaces', icon: GitBranch },
   { id: 'files', title: 'Arquivos', icon: FolderGit2 },
@@ -60,6 +66,9 @@ export function App() {
       case 'tasks': return <Sessions data={data} open={open} create={() => setCreating(true)} list />;
       case 'agents': return <Agents data={data} />;
       case 'marketplace': return <Marketplace data={data} />;
+      case 'connections': return <Connections data={data} />;
+      case 'loops': return <Loops data={data} />;
+      case 'operations': return <Operations profile={data.active_profile} />;
       case 'automations': return <Automations data={data} />;
       case 'worktrees': return <Worktrees data={data} openFiles={files} open={open} />;
       case 'files': return <Files key={tab.key} data={data} task={task} />;

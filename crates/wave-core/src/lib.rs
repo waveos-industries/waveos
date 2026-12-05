@@ -1,11 +1,24 @@
+pub mod agent_instances;
+pub mod agents;
+pub mod automations;
+pub mod budget;
+pub mod checkins;
+pub mod clock;
 pub mod config;
+pub mod connections;
 pub mod context;
+pub mod contracts;
+pub mod delegation;
 pub mod domain;
 pub mod engine;
+pub mod events;
 pub mod extensions;
+pub mod handoff;
 #[cfg(unix)]
 pub mod ipc;
+pub mod loops;
 pub mod marketplace;
+pub mod memory;
 mod migrations;
 pub mod net;
 pub mod planning;
@@ -15,8 +28,11 @@ pub mod project;
 pub mod provider;
 pub mod redaction;
 pub mod router;
+pub mod runs;
 pub mod security;
+pub mod sessions;
 pub mod store;
+pub mod supervision;
 pub mod workspace;
 
 #[derive(Debug, thiserror::Error)]

@@ -4,9 +4,21 @@
 )]
 
 use wave_core::{
+    ErrorKind,
     domain::{State, Task},
+    runs::{RunOutcome, RunService, RunStatus},
     store::Store,
 };
+
+async fn run_fixture(root: &std::path::Path) -> (Store, RunService) {
+    let store = Store::open(root).await.unwrap();
+    store
+        .insert(&Task::new("TASK-1".into(), "test".into(), 100, 100))
+        .await
+        .unwrap();
+    let runs = RunService::new(store.clone());
+    (store, runs)
+}
 
 #[tokio::test]
 async fn reservations_prevent_concurrent_overspend() {
@@ -184,4 +196,126 @@ async fn active_task_lookup_matches_only_running_states() {
         .await
         .unwrap();
     assert!(!store.any_active().await.unwrap());
+}
+
+#[tokio::test]
+async fn duplicate_start_returns_same_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, runs) = run_fixture(dir.path()).await;
+    let other = RunService::new(Store::open(dir.path()).await.unwrap());
+    let (first, second) = tokio::join!(
+        runs.start("TASK-1", "request-1"),
+        other.start("TASK-1", "request-1")
+    );
+    let first = first.unwrap();
+    assert_eq!(first.id, second.unwrap().id);
+    assert_eq!(first.task_id, "TASK-1");
+    assert_eq!(first.profile_id, "default");
+    assert_eq!(first.status, RunStatus::Active);
+    assert_eq!(first.outcome, None);
+}
+
+#[tokio::test]
+async fn concurrent_distinct_starts_permit_one_active_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, runs) = run_fixture(dir.path()).await;
+    let other = RunService::new(Store::open(dir.path()).await.unwrap());
+    let (first, second) = tokio::join!(
+        runs.start("TASK-1", "request-1"),
+        other.start("TASK-1", "request-2")
+    );
+    let rejected = match (first, second) {
+        (Ok(_), Err(error)) | (Err(error), Ok(_)) => error,
+        results => panic!("expected exactly one active run: {results:?}"),
+    };
+    assert_eq!(rejected.kind(), ErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn finished_run_history_cannot_be_overwritten() {
+    use sqlx::{Connection, sqlite::SqliteConnection};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, runs) = run_fixture(dir.path()).await;
+    let first = runs.start("TASK-1", "request-1").await.unwrap();
+    runs.finish(&first.id, RunOutcome::Failed).await.unwrap();
+    let repeated = runs.finish(&first.id, RunOutcome::Done).await.unwrap_err();
+    assert_eq!(repeated.kind(), ErrorKind::Conflict);
+    let mut connection = SqliteConnection::connect(&format!(
+        "sqlite://{}",
+        dir.path().join(".waveos/state.db").display()
+    ))
+    .await
+    .unwrap();
+    assert!(
+        sqlx::query("UPDATE runs SET outcome = 'done'")
+            .execute(&mut connection)
+            .await
+            .is_err()
+    );
+    connection.close().await.unwrap();
+    let second = runs.start("TASK-1", "request-2").await.unwrap();
+    assert_ne!(second.id, first.id);
+    let replayed = runs.start("TASK-1", "request-1").await.unwrap();
+    assert_eq!(replayed.id, first.id);
+    assert_eq!(replayed.status, RunStatus::Finished);
+    assert_eq!(replayed.outcome, Some(RunOutcome::Failed));
+    assert!(replayed.finished_at.is_some());
+}
+
+#[tokio::test]
+async fn runs_follow_the_lifetime_of_their_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runs) = run_fixture(dir.path()).await;
+    let unknown = runs.start("TASK-9", "request-1").await.unwrap_err();
+    assert_eq!(unknown.kind(), ErrorKind::NotFound);
+    let run = runs.start("TASK-1", "request-1").await.unwrap();
+    store.delete_task("TASK-1").await.unwrap();
+    assert_eq!(
+        runs.get(&run.id).await.unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[tokio::test]
+async fn upgraded_legacy_database_keeps_tasks_and_accepts_runs() {
+    use sqlx::{Connection, sqlite::SqliteConnection};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".waveos")).unwrap();
+    let mut connection = SqliteConnection::connect(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join(".waveos/state.db").display()
+    ))
+    .await
+    .unwrap();
+    for migration in [
+        include_str!("../src/migrations/001_base.sql"),
+        include_str!("../src/migrations/002_profiles.sql"),
+        include_str!("../src/migrations/003_extensions.sql"),
+        include_str!("../src/migrations/004_marketplace.sql"),
+        include_str!("../src/migrations/005_events_task_index.sql"),
+    ] {
+        sqlx::query(migration)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    let mut task = Task::new("TASK-1".into(), "legacy".into(), 100, 100);
+    task.spent_micros = 40;
+    sqlx::query("INSERT INTO tasks (id, payload) VALUES ('TASK-1', ?)")
+        .bind(serde_json::to_string(&task).unwrap())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 5")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    assert_eq!(store.get("TASK-1").await.unwrap().spent_micros, 40);
+    let run = RunService::new(store)
+        .start("TASK-1", "request-1")
+        .await
+        .unwrap();
+    assert_eq!(run.task_id, "TASK-1");
 }

@@ -18,6 +18,8 @@ pub enum Error {
     Timeout,
     #[error("Tool approval required: {hash} ({title})")]
     Permission { hash: String, title: String },
+    #[error("This agent does not support resuming a session")]
+    ResumeUnsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +75,7 @@ pub struct Request<'a> {
 pub struct Response {
     pub output: String,
     pub session_id: String,
+    pub resumable: bool,
 }
 
 struct Client {
@@ -247,7 +250,7 @@ impl Client {
 }
 
 pub async fn run(request: Request<'_>) -> Result<Response, Error> {
-    tokio::time::timeout(request.timeout, execute(request, None))
+    tokio::time::timeout(request.timeout, execute(request, None, None))
         .await
         .map_err(|_| Error::Timeout)?
 }
@@ -256,15 +259,23 @@ pub async fn run_with_updates(
     request: Request<'_>,
     updates: tokio::sync::mpsc::Sender<Value>,
 ) -> Result<Response, Error> {
-    tokio::time::timeout(request.timeout, execute(request, Some(updates)))
+    tokio::time::timeout(request.timeout, execute(request, Some(updates), None))
         .await
         .map_err(|_| Error::Timeout)?
 }
 
-async fn execute(
-    request: Request<'_>,
-    updates: Option<tokio::sync::mpsc::Sender<Value>>,
-) -> Result<Response, Error> {
+pub async fn resume(request: Request<'_>, session_id: &str) -> Result<Response, Error> {
+    tokio::time::timeout(request.timeout, execute(request, None, Some(session_id)))
+        .await
+        .map_err(|_| Error::Timeout)?
+}
+
+struct Connection {
+    client: Client,
+    resumable: bool,
+}
+
+async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
     let (program, arguments) = request
         .command
         .split_first()
@@ -299,28 +310,58 @@ async fn execute(
         limit: request.output_limit,
         approved: request.approved_tools.to_vec(),
         cwd: request.cwd.canonicalize()?,
-        updates,
+        updates: None,
     };
     let initialized = client.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"waveos","version":env!("CARGO_PKG_VERSION")}})).await?;
     if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
         return Err(Error::Protocol("Agent did not negotiate ACP v1".into()));
     }
+    let resumable = initialized
+        .pointer("/agentCapabilities/loadSession")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(Connection { client, resumable })
+}
+
+async fn open_session(
+    connection: &mut Connection,
+    request: &Request<'_>,
+    resume: Option<&str>,
+) -> Result<(String, Value), Error> {
     let mcp_servers: Vec<Value> = request
         .mcp_servers
         .iter()
         .map(McpServer::to_acp_json)
         .collect();
-    let session = client
-        .call(
-            "session/new",
-            json!({"cwd":request.cwd,"mcpServers":mcp_servers}),
-        )
-        .await?;
-    let session_id = session
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::Protocol("Missing sessionId".into()))?
-        .to_owned();
+    let mut parameters = json!({"cwd":request.cwd,"mcpServers":mcp_servers});
+    let Some(previous) = resume else {
+        let session = connection.client.call("session/new", parameters).await?;
+        let session_id = session
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Protocol("Missing sessionId".into()))?
+            .to_owned();
+        return Ok((session_id, session));
+    };
+    if !connection.resumable {
+        return Err(Error::ResumeUnsupported);
+    }
+    parameters["sessionId"] = json!(previous);
+    let session = connection.client.call("session/load", parameters).await?;
+    connection.client.text.clear();
+    Ok((previous.to_owned(), session))
+}
+
+async fn execute(
+    request: Request<'_>,
+    updates: Option<tokio::sync::mpsc::Sender<Value>>,
+    resume: Option<&str>,
+) -> Result<Response, Error> {
+    let mut connection = connect(&request).await?;
+    let (session_id, session) = open_session(&mut connection, &request, resume).await?;
+    connection.client.updates = updates;
+    let resumable = connection.resumable;
+    let client = &mut connection.client;
     if !request.model.is_empty() {
         let option = session
             .get("configOptions")
@@ -368,5 +409,6 @@ async fn execute(
     Ok(Response {
         output: std::mem::take(&mut client.text),
         session_id,
+        resumable,
     })
 }

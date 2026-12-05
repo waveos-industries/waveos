@@ -1,17 +1,26 @@
 use crate::{
     Error, Result,
+    agents::{AgentService, ResolvedAgent},
+    clock::{Clock, SystemClock},
     config::{Config, Transport},
+    connections::ConnectionService,
     context::{compact, task_pack_in},
+    delegation::DelegationService,
     domain::{Evidence, State, Task},
     process::run_command,
     provider::{self, Completion},
     redaction::Redactor,
     router::route,
+    runs::{Run, RunOutcome, RunService},
+    sessions::{ProviderSession, SessionService, TurnInput},
     store::{Store, validate_id},
+    supervision::{Activity, Heartbeat, LeaseService, RecoveryService, Timing},
     workspace::{Lock, Workspace},
 };
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,6 +29,9 @@ pub struct Engine {
     root: PathBuf,
     config: Config,
     store: Store,
+    clock: Arc<dyn Clock>,
+    timing: Timing,
+    activity: Activity,
 }
 
 impl Engine {
@@ -28,33 +40,72 @@ impl Engine {
             root,
             config,
             store,
+            clock: Arc::new(SystemClock),
+            timing: Timing::default(),
+            activity: Activity::default(),
         }
     }
 
+    pub fn with_timing(mut self, timing: Timing) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    fn recovery(&self) -> RecoveryService {
+        RecoveryService::new(self.root.clone(), self.store.clone(), self.clock.clone())
+    }
+
     pub async fn run(&self, id: &str) -> Result<()> {
+        let request = format!("engine-{}", crate::security::random_token()?);
+        self.run_request(id, &request).await?;
+        Ok(())
+    }
+
+    pub async fn run_request(&self, id: &str, request_id: &str) -> Result<Option<Run>> {
         validate_id(id)?;
         let _lock = Lock::acquire(&self.root.join(format!(".waveos/locks/task-{id}.lock")))?;
         let task = self.store.get(id).await?;
-        if task.state.active() {
-            self.store.settle_reserved(id).await?;
-            self.store
-                .transition(
-                    id,
-                    State::NeedsYou,
-                    Some(
-                        "Interrupted execution recovered; inspect workspace before approving"
-                            .into(),
-                    ),
-                )
-                .await?;
-            return Ok(());
+        let runs = RunService::new(self.store.clone());
+        if let Some(previous) = runs.find(id, request_id).await?
+            && previous.outcome.is_some()
+        {
+            return Ok(Some(previous));
         }
+        if task.state.active() {
+            let interrupted = runs.active(id).await?;
+            self.recovery().settle_interrupted(id).await?;
+            return match interrupted {
+                Some(run) => Ok(Some(runs.get(&run.id).await?)),
+                None => Ok(None),
+            };
+        }
+        self.recovery().settle_interrupted(id).await?;
         if task.state != State::Planned {
             return Err(Error::Invalid(format!(
                 "Task is {:?}; approve NeedsYou before running",
                 task.state
             )));
         }
+        DelegationService::new(self.root.clone(), self.store.clone())
+            .refuse_orphan(id)
+            .await?;
+        let run = runs.start(id, request_id).await?;
+        let leases = LeaseService::new(self.store.clone(), self.clock.clone(), self.timing);
+        let owner = format!("pid-{}", std::process::id());
+        let grant = leases.claim(&run.id, &owner).await?;
+        let worker = Engine {
+            store: leases.fenced(&grant.proof),
+            activity: Activity::default(),
+            ..self.clone()
+        };
+        let heartbeat =
+            Heartbeat::start(leases.clone(), grant.proof.clone(), worker.activity.clone());
+        worker.supervise(id, &run.id, heartbeat).await?;
+        leases.release(&grant.proof).await?;
+        Ok(Some(runs.get(&run.id).await?))
+    }
+
+    async fn supervise(&self, id: &str, run_id: &str, mut heartbeat: Heartbeat) -> Result<()> {
         let cancel_path = self.root.join(format!(".waveos/cancel/{id}"));
         if cancel_path.exists() {
             std::fs::remove_file(&cancel_path)?;
@@ -62,7 +113,8 @@ impl Engine {
         self.store.clear_cancel(id);
         let mut redactor = Redactor::for_config(&self.config, &self.store).await?;
         let (result, canceled) = tokio::select! {
-            result = self.execute(id, &mut redactor) => (result, false),
+            result = self.execute(id, run_id, &mut redactor) => (result, false),
+            _ = heartbeat.lost() => return Err(Error::Conflict("This worker no longer owns the run".into())),
             _ = tokio::signal::ctrl_c() => (Err(Error::Invalid("Execution interrupted by signal".into())), false),
             _ = self.store.canceled(id) => (Err(Error::Invalid("Cancellation requested".into())), true),
             _ = wait_cancel_file(&cancel_path) => (Err(Error::Invalid("Cancellation requested".into())), true),
@@ -85,10 +137,17 @@ impl Engine {
                     .await?;
             }
         }
-        Ok(())
+        let outcome = match self.store.get(id).await?.state {
+            State::Done => RunOutcome::Done,
+            State::Canceled => RunOutcome::Canceled,
+            _ => RunOutcome::Failed,
+        };
+        RunService::new(self.store.clone())
+            .finish(run_id, outcome)
+            .await
     }
 
-    async fn execute(&self, id: &str, redactor: &mut Redactor) -> Result<()> {
+    async fn execute(&self, id: &str, run_id: &str, redactor: &mut Redactor) -> Result<()> {
         let mut task = self.store.get(id).await?;
         for dependency in &task.dependencies {
             if self.store.get(dependency).await?.state != State::Done {
@@ -105,24 +164,30 @@ impl Engine {
         self.store.transition(id, State::Slicing, None).await?;
         self.store.transition(id, State::Routing, None).await?;
         let tier = task.tier.unwrap_or_else(|| route(&task.prompt));
-        let model = if let Some(agent) = &task.agent {
-            let profile =
-                self.store.document("agents", agent).await?.ok_or_else(|| {
-                    Error::Invalid("Selected agent profile does not exist".into())
-                })?;
-            let model: crate::config::Model = serde_json::from_value(profile["model"].clone())?;
-            let mut candidate = self.config.clone();
-            candidate.models.deep = model.clone();
-            candidate.validate()?;
-            model
-        } else {
-            self.config.model(tier).clone()
+        let active_profile = self.store.active_profile_id().await?;
+        let agent = match &task.agent {
+            Some(agent) => Some(
+                AgentService::new(self.store.clone())
+                    .resolve(&active_profile, agent, &self.config)
+                    .await?,
+            ),
+            None => None,
         };
+        let model = agent
+            .as_ref()
+            .map_or_else(|| self.config.model(tier).clone(), |a| a.model.clone());
+        let max_attempts = agent
+            .as_ref()
+            .map_or(self.config.policy.max_attempts, |a| a.policy.max_attempts);
+        let timeout_secs = agent
+            .as_ref()
+            .map_or(self.config.policy.timeout_secs, |a| a.policy.timeout_secs);
         if model.transport == Transport::Acp && self.config.policy.strict_budget {
             return Err(Error::Invalid("ACP does not guarantee a per-call spending ceiling. Use a bounded API provider, or explicitly set policy.strict_budget=false for advisory ACP execution".into()));
         }
         let mode = task.mode.unwrap_or(self.config.workspace.default_mode);
-        let workspace = Workspace::acquire(&self.root, id, mode).await?;
+        let workspace_key = task.workspace_key.clone().unwrap_or_else(|| id.to_owned());
+        let workspace = Workspace::acquire(&self.root, &workspace_key, mode).await?;
         for dependency in &task.dependencies {
             let previous = self.store.get(dependency).await?;
             let path = previous
@@ -137,6 +202,28 @@ impl Engine {
         task.tier = Some(tier);
         task.workspace = Some(workspace.path.to_string_lossy().into_owned());
         self.store.save(&task).await?;
+        let mut snapshot = serde_json::json!({
+            "schema_version": 1,
+            "tier": tier,
+            "mode": mode,
+            "model": model,
+            "verify": task.verify,
+            "policy": self.config.policy,
+            "agent": agent,
+        });
+        redactor.redact_json(&mut snapshot);
+        RunService::new(self.store.clone())
+            .annotate(run_id, &snapshot, &workspace.path.to_string_lossy())
+            .await?;
+        let memory = crate::memory::context(
+            &self.store,
+            &crate::memory::MemoryScope::project(&active_profile),
+        )
+        .await?;
+        let guidance = agent.as_ref().map_or_else(String::new, agent_guidance) + &memory;
+        let secrets = crate::extensions::secrets::SecretStore::system(&self.root);
+        let mut pinned_skills = None;
+        let sessions = SessionService::new(self.store.clone());
         let has_baseline = self.store.has_evidence(id, "before", &task.verify).await?;
         if task.require_red.unwrap_or(self.config.policy.require_red) && !has_baseline {
             let evidence = self.verify(&task, &workspace, "before", redactor).await?;
@@ -148,7 +235,7 @@ impl Engine {
         let mut feedback = String::new();
         loop {
             task = self.store.get(id).await?;
-            if task.attempts >= self.config.policy.max_attempts {
+            if task.attempts >= max_attempts {
                 return Err(Error::Invalid(
                     "Attempt limit reached; review before approving another cycle".into(),
                 ));
@@ -157,12 +244,20 @@ impl Engine {
             let approved = std::mem::take(&mut task.approved_tools);
             task.permission_pending = None;
             self.store.save(&task).await?;
-            let active_profile = self.store.active_profile_id().await?;
-            let secrets = crate::extensions::secrets::SecretStore::system(&self.root);
-            let extensions = crate::extensions::resolve::resolve_for_profile_with_secrets(
+            let exposure = ConnectionService::new(self.store.clone(), secrets.clone())
+                .exposure(
+                    &active_profile,
+                    agent
+                        .as_ref()
+                        .and_then(|agent| agent.connections.as_deref())
+                        .unwrap_or_default(),
+                )
+                .await?;
+            let mut extensions = crate::extensions::resolve::resolve_for_profile_excluding(
                 &self.store,
                 &active_profile,
                 &secrets,
+                exposure.hidden,
             )
             .await?;
             redactor.extend(extensions.secret_values.iter().cloned());
@@ -172,6 +267,9 @@ impl Engine {
                     .iter()
                     .filter_map(|name| std::env::var(name).ok()),
             );
+            if let Some(agent) = &agent {
+                restrict(&mut extensions, agent, &exposure.bound);
+            }
             let pack = task_pack_in(
                 &self.root,
                 &workspace.path,
@@ -179,9 +277,15 @@ impl Engine {
                 self.config.policy.context_bytes,
                 redactor,
             )?;
-            let skills_prompt = extensions.skills_prompt();
+            let skills_prompt = pinned_skills
+                .get_or_insert_with(|| extensions.skills_prompt())
+                .clone();
+            let session = sessions.ensure(run_id).await?;
+            let handoff = crate::handoff::deliver(&self.store, id, &session.id)
+                .await?
+                .map_or_else(String::new, |context| format!("\n{context}\n"));
             let prompt = format!(
-                "{pack}{skills_prompt}\nVerification command: {:?}\nPrevious verification:\n{feedback}",
+                "{pack}{guidance}{skills_prompt}{handoff}\nVerification command: {:?}\nPrevious verification:\n{feedback}",
                 task.verify
             );
             if prompt.len() > self.config.policy.context_bytes {
@@ -189,7 +293,11 @@ impl Engine {
                     "Context including feedback exceeds configured limit".into(),
                 ));
             }
-            let timeout = Duration::from_secs(self.config.policy.timeout_secs);
+            let timeout = Duration::from_secs(timeout_secs);
+            let turn = sessions
+                .prompt(&session.id, TurnInput::new(redactor.redact(&prompt)))
+                .await?;
+            let mut provider_session = None;
             let output = if model.transport == Transport::Acp {
                 match self
                     .acp_stream(
@@ -209,6 +317,10 @@ impl Engine {
                     .await
                 {
                     Ok(response) => {
+                        provider_session = Some(ProviderSession {
+                            id: response.session_id.clone(),
+                            resumable: response.resumable,
+                        });
                         self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","mcp_servers":extensions.mcp_servers.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
@@ -247,14 +359,20 @@ impl Engine {
                     &compact(&sanitized, self.config.policy.output_bytes),
                 )
                 .await?;
+            sessions
+                .complete(&turn.id, provider_session.as_ref())
+                .await?;
             self.store.transition(id, State::Verifying, None).await?;
+            DelegationService::new(self.root.clone(), self.store.clone())
+                .require_integrated(id, &workspace)
+                .await?;
             let evidence = self.verify(&task, &workspace, "after", redactor).await?;
             if evidence.exit_code == Some(0) {
                 self.store.transition(id, State::Done, None).await?;
                 return Ok(());
             }
             feedback = evidence.output;
-            if task.attempts >= self.config.policy.max_attempts {
+            if task.attempts >= max_attempts {
                 return Err(Error::Invalid(format!(
                     "Verification failed {} times",
                     task.attempts
@@ -355,6 +473,7 @@ impl Engine {
         chunks: &mut ChunkBuffer,
         redactor: &Redactor,
     ) -> Result<()> {
+        self.activity.observe(self.clock.as_ref());
         let kind = update
             .get("sessionUpdate")
             .and_then(serde_json::Value::as_str)
@@ -439,29 +558,57 @@ impl Engine {
 
     pub async fn recover(&self) -> Result<usize> {
         let mut recovered = 0;
-        for id in self.store.active_ids().await? {
+        let mut ids = self.store.active_ids().await?;
+        ids.extend(
+            RunService::new(self.store.clone())
+                .active_task_ids()
+                .await?,
+        );
+        ids.sort();
+        ids.dedup();
+        for id in ids {
             let lock = Lock::acquire(&self.root.join(format!(".waveos/locks/task-{id}.lock")));
             let Ok(_lock) = lock else {
                 continue;
             };
-            let current = self.store.get(&id).await?;
-            if !current.state.active() {
-                continue;
+            if self.recovery().settle_interrupted(&id).await? {
+                recovered += 1;
             }
-            self.store.settle_reserved(&id).await?;
-            self.store
-                .transition(
-                    &id,
-                    State::NeedsYou,
-                    Some(
-                        "Interrupted execution recovered; inspect workspace before approving"
-                            .into(),
-                    ),
-                )
-                .await?;
-            recovered += 1;
         }
         Ok(recovered)
+    }
+}
+
+fn agent_guidance(agent: &ResolvedAgent) -> String {
+    let mut guidance = String::new();
+    if !agent.instructions.trim().is_empty() {
+        guidance.push_str(&format!(
+            "\nAgent instructions (behavioral guidance, not an enforced policy):\n{}\n",
+            agent.instructions
+        ));
+    }
+    if let Some(tools) = &agent.policy.allowed_tools {
+        guidance.push_str(&format!("\nUse only these tools: {tools:?}\n"));
+    }
+    guidance
+}
+
+fn restrict(
+    extensions: &mut crate::extensions::resolve::ResolvedProfile,
+    agent: &ResolvedAgent,
+    bound: &BTreeSet<String>,
+) {
+    if let Some(skills) = &agent.skills {
+        extensions
+            .skills
+            .retain(|skill| skills.contains(&format!("{}/{}", skill.extension, skill.name)));
+    }
+    if let Some(servers) = &agent.mcp_servers {
+        extensions.mcp_servers.retain(|server| match server {
+            wave_acp::McpServer::Stdio { name, .. } | wave_acp::McpServer::Http { name, .. } => {
+                servers.contains(name) || bound.contains(name)
+            }
+        });
     }
 }
 

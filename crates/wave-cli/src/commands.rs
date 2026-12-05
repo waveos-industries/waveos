@@ -4,19 +4,35 @@ use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use wave_core::{
+    agent_instances::{InstanceInput, InstanceService},
+    agents::{AgentDefinition, AgentService},
+    automations::{AutomationService, Schedule},
+    checkins::CheckinService,
+    clock::SystemClock,
     config::Config,
+    connections::{ConnectionBinding, ConnectionService},
     context::task_pack,
+    contracts::SnapshotService,
+    delegation::{ChildRequest, DelegationService},
     domain::{State, Task, Tier},
     engine::Engine,
+    events::{EventScope, EventStore},
+    extensions::secrets::SecretStore,
+    handoff::HandoffService,
     ipc,
+    loops::{LoopDefinition, LoopService, LoopStatus, ReviewAction, ReviewDecision},
+    memory::{MemoryScope, MemoryService, NoteInput},
     planning::{self, Plan},
     project,
     redaction::Redactor,
     router,
+    sessions::SessionService,
     store::{Store, validate_id},
+    supervision::RecoveryService,
     workspace::Lock,
 };
 
@@ -35,10 +51,20 @@ wave task set ID [same options as add]
 wave task list [--json]
 wave task show ID [--context]
 wave task events ID
+wave agent list|show ID|resolve ID|delete ID
+wave agent publish FILE [--expected REVISION]
+wave task runs ID
+wave connection list|inspect ID|tools ID|disconnect ID
+wave connection bind ID EXTENSION SERVER [--scope SCOPE]...
+wave loop list|publish FILE|start ID REQUEST_ID|show RUN_ID|resume RUN_ID|cancel RUN_ID
+wave loop approve|reject|revise RUN_ID REVISION [FINDINGS]
+wave session turns SESSION_ID [--after N] [--limit N]
 wave task run ID [--mode branch|worktree] [--tier fast|deep] [--daemon]
 wave task cancel ID
 wave approve ID [--permission HASH] [--extra-micros N] [--extra-tokens N]
 wave status [--json]
+wave overview
+wave events [--after N] [--limit N]
 wave budget
 wave board [--once]
 wave route TEXT
@@ -49,7 +75,14 @@ wave profile rename ID NAME
 wave profile delete ID
 wave extension list|preview|install|update|enable|disable|input|remove ...
 wave marketplace search|info|refresh|sources ...
-wave recover
+wave recover [RUN_ID]
+wave automation list|set FILE|enable ID|disable ID|delete ID|history ID
+wave delegate spawn RUN_ID FILE|join RUN_ID|cancel RUN_ID
+wave handoff prepare SESSION_ID AGENT_ID|confirm DIGEST
+wave instance list|put FILE|pause ID|resume ID|check ID|reports ID|proposals ID
+wave instance approve PROPOSAL REVISION|reject PROPOSAL REVISION
+wave memory list|history ID|delete ID REVISION
+wave memory put ID FILE [--expected REVISION] [--select]
 wave daemon start|stop|status
 wave ui [--port 4321] [--open]
 
@@ -152,6 +185,30 @@ pub async fn execute(raw: Vec<String>) -> Result<()> {
                 board::table(&tasks);
             }
         }
+        "overview" => {
+            args.finish()?;
+            let scope = EventScope::profile(&store.active_profile_id().await?);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+            let snapshot = SnapshotService::new(store.clone())
+                .read(&scope, i64::try_from(now)?)
+                .await?;
+            print_redacted(&config, &store, serde_json::to_value(snapshot)?).await?;
+        }
+        "events" => {
+            let after = args
+                .option("after")?
+                .map(|value| value.parse::<u64>())
+                .transpose()
+                .context("--after must be a cursor")?;
+            let limit =
+                u32::try_from(args.number("limit", 100)?).context("--limit is too large")?;
+            args.finish()?;
+            let scope = EventScope::profile(&store.active_profile_id().await?);
+            let page = EventStore::new(store.clone())
+                .read(&scope, after, limit)
+                .await?;
+            print_redacted(&config, &store, serde_json::to_value(page)?).await?;
+        }
         "budget" => {
             args.finish()?;
             let tasks = store.list().await?;
@@ -174,9 +231,27 @@ pub async fn execute(raw: Vec<String>) -> Result<()> {
             println!("Approved {id}; run it to continue");
         }
         "recover" => {
-            args.finish()?;
-            println!("Recovered {} interrupted tasks", engine.recover().await?);
+            if args.0.is_empty() {
+                println!("Recovered {} interrupted tasks", engine.recover().await?);
+            } else {
+                let run = args.next()?;
+                args.finish()?;
+                let decision =
+                    RecoveryService::new(root.clone(), store.clone(), Arc::new(SystemClock))
+                        .reconcile(&run)
+                        .await?;
+                println!("{}", serde_json::to_string(&decision)?);
+            }
         }
+        "agent" => agent_command(args, &config, &store).await?,
+        "automation" => automation_command(&root, args, &config, &store).await?,
+        "instance" => instance_command(&root, args, &config, &store, &engine).await?,
+        "memory" => memory_command(args, &config, &store).await?,
+        "delegate" => delegate_command(&root, args, &config, &store).await?,
+        "handoff" => handoff_command(&root, args, &config, &store).await?,
+        "loop" => loop_command(&root, args, &config, &store).await?,
+        "connection" => connection_command(&root, args, &config, &store).await?,
+        "session" => session_command(args, &config, &store).await?,
         "task" => task_command(&root, args, &config, &store, &engine).await?,
         "profile" => profile::run(&store, args).await?,
         "extension" => extensions::run(&root, &config, &store, args).await?,
@@ -245,6 +320,12 @@ async fn task_command(
                 "{}",
                 serde_json::to_string_pretty(&store.events(&id).await?)?
             );
+        }
+        "runs" => {
+            let id = args.next()?;
+            args.finish()?;
+            let history = wave_core::contracts::run_history(store, &id).await?;
+            print_redacted(config, store, serde_json::to_value(history)?).await?;
         }
         "add" => {
             let id = args.option("id")?.unwrap_or_else(|| {
@@ -330,6 +411,410 @@ async fn task_command(
         }
         _ => bail!("Unknown task command: {action}"),
     }
+    Ok(())
+}
+
+async fn agent_command(mut args: Args, config: &Config, store: &Store) -> Result<()> {
+    let agents = AgentService::new(store.clone());
+    let profile = store.active_profile_id().await?;
+    let value = match args.next()?.as_str() {
+        "list" => {
+            args.finish()?;
+            serde_json::to_value(agents.list(&profile).await?)?
+        }
+        "show" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(agents.history(&profile, &id).await?)?
+        }
+        "resolve" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(agents.resolve(&profile, &id, config).await?)?
+        }
+        "publish" => {
+            let expected = args
+                .option("expected")?
+                .map(|value| value.parse::<u64>())
+                .transpose()
+                .context("--expected must be a revision number")?;
+            let path = args.next()?;
+            args.finish()?;
+            let definition: AgentDefinition =
+                serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            let scope = agents
+                .get(&profile, &definition.id)
+                .await?
+                .map_or(profile, |current| current.profile_id);
+            serde_json::to_value(agents.publish(&scope, definition, expected).await?)?
+        }
+        "delete" => {
+            let id = args.next()?;
+            args.finish()?;
+            agents.archive(&profile, &id).await?;
+            json!({"deleted":id})
+        }
+        action => bail!("Unknown agent command: {action}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn automation_command(
+    root: &Path,
+    mut args: Args,
+    config: &Config,
+    store: &Store,
+) -> Result<()> {
+    let service = AutomationService::new(root.to_owned(), store.clone());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let action = args.next()?;
+    let value = match action.as_str() {
+        "list" => {
+            args.finish()?;
+            serde_json::to_value(service.schedules().await?)?
+        }
+        "set" => {
+            let path = args.next()?;
+            args.finish()?;
+            let schedule: Schedule = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            serde_json::to_value(service.upsert(schedule, now).await?)?
+        }
+        "enable" | "disable" => {
+            let id = args.next()?;
+            args.finish()?;
+            service.set_enabled(&id, action == "enable", now).await?;
+            serde_json::to_value(service.get(&id).await?)?
+        }
+        "delete" => {
+            let id = args.next()?;
+            args.finish()?;
+            service.delete(&id).await?;
+            json!({"deleted":id})
+        }
+        "history" => {
+            let id = args.next()?;
+            args.finish()?;
+            validate_id(&id)?;
+            json!({"firings":service.firings(&id).await?,"deliveries":service.deliveries(&id).await?})
+        }
+        other => bail!("Unknown automation command: {other}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn instance_command(
+    root: &Path,
+    mut args: Args,
+    config: &Config,
+    store: &Store,
+    engine: &Engine,
+) -> Result<()> {
+    let instances = InstanceService::new(root.to_owned(), config.clone(), store.clone());
+    let checkins = CheckinService::new(root.to_owned(), config.clone(), store.clone());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    let action = args.next()?;
+    let value = match action.as_str() {
+        "list" => {
+            args.finish()?;
+            serde_json::to_value(instances.list().await?)?
+        }
+        "put" => {
+            let path = args.next()?;
+            args.finish()?;
+            let input: InstanceInput = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            serde_json::to_value(instances.put(input, now.as_secs()).await?)?
+        }
+        "pause" | "resume" => {
+            let id = args.next()?;
+            args.finish()?;
+            instances.set_enabled(&id, action == "resume").await?;
+            serde_json::to_value(instances.get(&id).await?)?
+        }
+        "check" => {
+            let id = args.next()?;
+            args.finish()?;
+            let firing = format!("manual-{}", now.as_nanos());
+            serde_json::to_value(checkins.evaluate(&id, &firing, now.as_secs()).await?)?
+        }
+        "reports" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(checkins.history(&id).await?)?
+        }
+        "proposals" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(checkins.proposals(&id).await?)?
+        }
+        "approve" | "reject" => {
+            let id = args.next()?;
+            let revision = args
+                .next()?
+                .parse::<u64>()
+                .context("REVISION must be a number")?;
+            args.finish()?;
+            if action == "approve" {
+                let task = checkins.approve(&id, revision, now.as_secs()).await?;
+                if task.state == State::Planned {
+                    engine.run(&task.id).await?;
+                }
+                serde_json::to_value(store.get(&task.id).await?)?
+            } else {
+                serde_json::to_value(checkins.reject(&id, revision).await?)?
+            }
+        }
+        other => bail!("Unknown instance command: {other}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn memory_command(mut args: Args, config: &Config, store: &Store) -> Result<()> {
+    let memory = MemoryService::new(config.clone(), store.clone());
+    let scope = MemoryScope::project(&store.active_profile_id().await?);
+    let action = args.next()?;
+    let value = match action.as_str() {
+        "list" => {
+            args.finish()?;
+            serde_json::to_value(memory.list(&scope).await?)?
+        }
+        "history" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(memory.history(&scope, &id).await?)?
+        }
+        "delete" => {
+            let id = args.next()?;
+            let revision = args
+                .next()?
+                .parse::<u64>()
+                .context("REVISION must be a number")?;
+            args.finish()?;
+            memory.delete(&scope, &id, revision).await?;
+            json!({"deleted":id})
+        }
+        "put" => {
+            let selected = args.flag("select");
+            let expected = args
+                .option("expected")?
+                .map(|value| value.parse::<u64>())
+                .transpose()
+                .context("--expected must be a revision number")?;
+            let id = args.next()?;
+            let path = args.next()?;
+            args.finish()?;
+            let note = NoteInput {
+                id,
+                content: std::fs::read_to_string(path)?,
+                author: "cli".into(),
+                source_run_id: None,
+                selected,
+            };
+            serde_json::to_value(memory.put(&scope, note, expected).await?)?
+        }
+        other => bail!("Unknown memory command: {other}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn delegate_command(
+    root: &Path,
+    mut args: Args,
+    config: &Config,
+    store: &Store,
+) -> Result<()> {
+    let service = DelegationService::new(root.to_owned(), store.clone());
+    let action = args.next()?;
+    let run = args.next()?;
+    let value = match action.as_str() {
+        "spawn" => {
+            let path = args.next()?;
+            args.finish()?;
+            let request: ChildRequest = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            serde_json::to_value(service.spawn(&run, request).await?)?
+        }
+        "join" => {
+            args.finish()?;
+            serde_json::to_value(service.join(&run).await?)?
+        }
+        "cancel" => {
+            args.finish()?;
+            serde_json::to_value(service.cancel(&run).await?)?
+        }
+        other => bail!("Unknown delegate command: {other}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn handoff_command(
+    root: &Path,
+    mut args: Args,
+    config: &Config,
+    store: &Store,
+) -> Result<()> {
+    let service = HandoffService::new(root.to_owned(), config.clone(), store.clone());
+    let value = match args.next()?.as_str() {
+        "prepare" => {
+            let session = args.next()?;
+            let agent = args.next()?;
+            args.finish()?;
+            serde_json::to_value(service.prepare(&session, &agent).await?)?
+        }
+        "confirm" => {
+            let digest = args.next()?;
+            args.finish()?;
+            serde_json::to_value(service.confirm(&digest).await?)?
+        }
+        other => bail!("Unknown handoff command: {other}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn loop_command(root: &Path, mut args: Args, config: &Config, store: &Store) -> Result<()> {
+    let loops = LoopService::new(root.to_owned(), config.clone(), store.clone());
+    let action = args.next()?;
+    let value = match action.as_str() {
+        "list" => {
+            args.finish()?;
+            json!({"definitions":loops.definitions().await?,"runs":loops.list().await?})
+        }
+        "publish" => {
+            let path = args.next()?;
+            args.finish()?;
+            let definition: LoopDefinition = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            serde_json::to_value(loops.publish(definition).await?)?
+        }
+        "start" => {
+            let id = args.next()?;
+            let request = args.next()?;
+            args.finish()?;
+            let run = loops.start(&id, &request).await?;
+            serde_json::to_value(loops.drive(&run.id).await?)?
+        }
+        "show" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(loops.detail(&id).await?)?
+        }
+        "resume" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(loops.drive(&id).await?)?
+        }
+        "cancel" => {
+            let id = args.next()?;
+            args.finish()?;
+            loops.cancel(&id).await?;
+            serde_json::to_value(loops.get(&id).await?)?
+        }
+        "approve" | "reject" | "revise" => {
+            let id = args.next()?;
+            let revision = args
+                .next()?
+                .parse::<u64>()
+                .context("REVISION must be a number")?;
+            let findings = if args.0.is_empty() {
+                String::new()
+            } else {
+                args.next()?
+            };
+            args.finish()?;
+            let decision = ReviewDecision {
+                action: match action.as_str() {
+                    "approve" => ReviewAction::Approve,
+                    "reject" => ReviewAction::Reject,
+                    _ => ReviewAction::Revise,
+                },
+                actor: "cli".into(),
+                findings,
+            };
+            let run = loops.decide(&id, revision, decision).await?;
+            let run = if run.status == LoopStatus::Running {
+                loops.drive(&run.id).await?
+            } else {
+                run
+            };
+            serde_json::to_value(run)?
+        }
+        other => bail!("Unknown loop command: {other}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn connection_command(
+    root: &Path,
+    mut args: Args,
+    config: &Config,
+    store: &Store,
+) -> Result<()> {
+    let service = ConnectionService::new(store.clone(), SecretStore::system(root));
+    let profile_id = store.active_profile_id().await?;
+    let value = match args.next()?.as_str() {
+        "list" => {
+            args.finish()?;
+            serde_json::to_value(service.list(&profile_id).await?)?
+        }
+        "bind" => {
+            let required_scopes = args.options("scope")?;
+            let id = args.next()?;
+            let extension = args.next()?;
+            let server = args.next()?;
+            args.finish()?;
+            let binding = ConnectionBinding {
+                profile_id,
+                id,
+                extension,
+                server,
+                required_scopes,
+            };
+            serde_json::to_value(service.bind(binding).await?)?
+        }
+        "inspect" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(service.inspect(&profile_id, &id).await?)?
+        }
+        "tools" => {
+            let id = args.next()?;
+            args.finish()?;
+            serde_json::to_value(service.tools(&profile_id, &id).await?)?
+        }
+        "disconnect" => {
+            let id = args.next()?;
+            args.finish()?;
+            service.disconnect(&profile_id, &id).await?;
+            json!({"disconnected":id})
+        }
+        action => bail!("Unknown connection command: {action}"),
+    };
+    print_redacted(config, store, value).await
+}
+
+async fn session_command(mut args: Args, config: &Config, store: &Store) -> Result<()> {
+    match args.next()?.as_str() {
+        "turns" => {
+            let after = args.number("after", 0)?;
+            let limit = u32::try_from(args.number("limit", 50)?).context("--limit is too large")?;
+            let id = args.next()?;
+            args.finish()?;
+            let page = SessionService::new(store.clone())
+                .turns(&id, Some(after), limit)
+                .await?;
+            print_redacted(config, store, serde_json::to_value(page)?).await?;
+        }
+        action => bail!("Unknown session command: {action}"),
+    }
+    Ok(())
+}
+
+async fn print_redacted(
+    config: &Config,
+    store: &Store,
+    mut value: serde_json::Value,
+) -> Result<()> {
+    Redactor::for_config(config, store)
+        .await?
+        .redact_json(&mut value);
+    println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
 

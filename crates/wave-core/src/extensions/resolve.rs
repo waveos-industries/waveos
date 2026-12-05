@@ -56,6 +56,7 @@ struct ResolveAcc {
     seen_servers: BTreeSet<String>,
     seen_envs: BTreeSet<String>,
     seen_values: BTreeSet<String>,
+    excluded: BTreeSet<String>,
     out: ResolvedProfile,
 }
 
@@ -93,8 +94,20 @@ pub async fn resolve_for_profile_with_secrets(
     profile_id: &str,
     secrets: &SecretStore,
 ) -> Result<ResolvedProfile> {
+    resolve_for_profile_excluding(store, profile_id, secrets, BTreeSet::new()).await
+}
+
+pub async fn resolve_for_profile_excluding(
+    store: &Store,
+    profile_id: &str,
+    secrets: &SecretStore,
+    excluded: BTreeSet<String>,
+) -> Result<ResolvedProfile> {
     let extensions = store.enabled_extensions(profile_id).await?;
-    let mut acc = ResolveAcc::default();
+    let mut acc = ResolveAcc {
+        excluded,
+        ..ResolveAcc::default()
+    };
 
     for record in &extensions {
         let inputs = store.effective_inputs(&record.name, profile_id).await?;
@@ -143,7 +156,7 @@ async fn resolve_extension(
 
     for server in &record.manifest.mcp_servers {
         let runtime_name = format!("{}-{}", record.name, server.name);
-        if !acc.seen_servers.insert(runtime_name.clone()) {
+        if acc.excluded.contains(&runtime_name) || !acc.seen_servers.insert(runtime_name.clone()) {
             continue;
         }
         let mut expand = |template: &str| -> Result<String> {
