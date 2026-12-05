@@ -26,3 +26,7 @@ Compozy's PR release-note dispatch workflow is disabled with `if: false` in that
 ## Completion boundary
 
 Complete the approved tasks with evidence, including isolated Git hook fixtures and a non-publishing release rehearsal. Actual release publication requires separate explicit authorization. Platform support is Linux and macOS; Windows distribution is outside this feature.
+
+## Subsequent security automation
+
+The user also requested [daily dependency audits and automatic fix proposals](security-audit.md). [ADR-006](adrs/006-scheduled-security-proposals.md) records the separate read-only validation and data-only PR publisher. This extends the original eight tasks and does not enable automatic merges.

@@ -86,3 +86,23 @@ During initial local implementation, no commit, push, tag, public release, accou
 - The frontend contract suite exposed an inherited GITHUB_EVENT_PATH in the fixture that supplied PR_BODY. Reproduced locally with a synthetic GitHub event, then isolated the fixture environment without weakening production PR-body precedence.
 - Archive creation succeeded, but upload-artifact excluded the hidden .artifacts directory. Added explicit include-hidden-files only for narrowly scoped generated-output/log paths, with a regression contract test covering all uploads (including the release workflow).
 - Updated GitHub-owned checkout/cache/upload/download Actions to reviewed current commit SHAs whose action metadata uses Node 24, resolving the actual runner deprecation annotations.
+
+### Additional security-audit request
+
+- The user requested daily vulnerability monitoring with automatic fix PRs. Added Dependency Audit and ADR-006 with read-only scan/repair and an API-only publisher.
+- The corrected infrastructure CI run 47482368447 passed Verify and produced both native rehearsal artifacts. No merge or release publication occurred.
+- Actual local JSON scan of Cargo.lock, bun.lock and web/bun.lock reported no known vulnerabilities; no artificial fix PR was created.
+- Reproduced and fixed two security-publisher boundary cases: a forged receipt with a workflow patch is rejected before mutation, and automatic Bun changes cannot cross major/pre-1.0 minor boundaries.
+- GitHub settings inspection: vulnerability alerts disabled, automatic native security fixes disabled, and Actions create/approve-PR capability disabled. The combined capability requires explicit confirmation; default workflow permission remains read.
+
+
+### Security automation activation
+
+- The user explicitly approved alert and automatic-PR activation, and subsequently approved enabling the inherited organization setting after the repository API returned HTTP 409.
+- Enabled vulnerability alerts. Enabled the organization's combined Actions create/approve-PR option through the authenticated Dia UI while preserving its read-only default. The CLI token was not expanded with admin:org scope.
+- Read-back confirmed repository default_workflow_permissions=read and can_approve_pull_request_reviews=true; SECURITY_FIX_PRS=true. The code never calls approval or merge endpoints.
+- Native automated-security-fixes remain disabled: the new controlled workflow owns fix PRs for both Cargo and Bun instead.
+- Actual scan of current locks reported no known advisories. No deliberately vulnerable library was added and no artificial security PR was opened.
+- Local fixtures cover validated patch production, failed-verification blocking, forged-path rejection, compatible-version boundaries and API-only PR creation with explicit CI dispatch. The prior CI run verified both platform archives; this extension is submitted for another complete PR run.
+
+- Final security-extension validation: 40 local tests passed under a synthetic GitHub event environment, Actionlint passed for all workflows/composite references, and the live current-lockfile audit reported no known advisories. Repository activation settings were read back successfully. The default-branch schedule awaits review and merge.

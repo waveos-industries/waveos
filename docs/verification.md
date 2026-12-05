@@ -76,3 +76,9 @@ External settings not configured by this implementation:
 - Confirm token permissions and repository plan support before enabling attestation/publication. Use GitHub-provided short-lived credentials; do not add plaintext tokens to configuration or commands.
 
 No release workflow was dispatched, no protection setting was changed and no release was published during local implementation. The follow-up PR runs CI and non-publishing platform rehearsals. See [implementation evidence](developer-workflow/progress.md) for actual results and pending remote/platform checks.
+
+## Daily vulnerability monitoring
+
+The separate Dependency Audit workflow scans Cargo.lock and both Bun locks daily at 08:17 UTC, even with no new commits. It can propose compatible, fully re-audited fixes after make verify succeeds, using an isolated API-only publisher. It never auto-approves or merges. See [the security audit guide](developer-workflow/security-audit.md) for the host permission switch, activation on main, failure semantics and current evidence.
+
+For a read-only local check with cargo-deny on PATH: `bun scripts/security-audit.ts scan`. Do not run `repair` in a personal checkout with unrelated work; it requires a clean disposable checkout and deliberately updates dependency data and generated assets.

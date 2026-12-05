@@ -65,3 +65,7 @@ Use focused fixture tests for scripts and real local command execution for Make 
 - [x] Local rehearsal validates its macOS archive and notes; Linux awaits its runner.
 - [x] Branch/environment protection configuration is explicitly pending.
 - [x] Documentation explains installation, bypass, recovery and publication limits.
+
+## Authorized scope extension: scheduled security remediation
+
+The user subsequently requested daily vulnerability detection and fix PRs, and explicitly approved enabling alerts plus Actions' combined create/approve-PR capability on 2026-12-05. Implementation and activation are documented in [security-audit.md](security-audit.md); no approval or merge operation is automated. This extension keeps the original infrastructure PR open for final CI verification.

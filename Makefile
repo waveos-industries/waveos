@@ -61,4 +61,4 @@ release-check: toolchain
 	bun scripts/release.ts check "$(VERSION)"
 
 workflow-check:
-	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= .github/workflows/ci.yml .github/workflows/release.yml
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= .github/workflows/*.yml
