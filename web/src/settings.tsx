@@ -6,12 +6,236 @@ import { usd } from './model';
 import type { Snapshot, Task } from './types';
 
 export function Settings({ data }: { data: Snapshot }) {
+  const [section, setSection] = useState<'general' | 'profiles' | 'mcp' | 'marketplace'>('general');
   const [saved, setSaved] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
-  return <div className="page-content settings-page"><PageHead title="Configurações" eyebrow="WaveOS" />{saved && <div className="success-inline" role="status"><Check size={16} />Configurações salvas</div>}<ErrorBox message={sectionError} /><AsyncForm label="Salvar configurações" icon={Save} submit={async form => {
-    const config = { ...data.config, workspace: { default_mode: String(form.get('mode')) }, policy: { ...data.config.policy, strict_budget: form.get('strict') === 'on', require_red: form.get('red') === 'on', max_attempts: Number(form.get('attempts')), timeout_secs: Number(form.get('timeout')), context_bytes: Number(form.get('context')), output_bytes: Number(form.get('output')), cost_ceiling_micros: Math.round(Number(form.get('budget')) * 1_000_000), token_budget: Number(form.get('tokens')) }, trust: { allow_unverified: form.get('allow_unverified') === 'on' } };
-    await api('config', 'PUT', config); setSaved(true);
-  }}><section className="settings-section"><h2><ShieldCheck size={17} />Políticas de execução</h2><label className="setting-switch"><span><strong>Orçamento estrito</strong><small>Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados neste modo.</small></span><input type="checkbox" name="strict" role="switch" defaultChecked={data.config.policy.strict_budget} /></label><label className="setting-switch"><span><strong>Verificação inicial deve falhar</strong><small>Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.</small></span><input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} /></label><label className="setting-switch"><span><strong>Permitir extensões não verificadas</strong><small>Habilita a instalação de pacotes unverified quando confirmados explicitamente na tela de instalação.</small></span><input type="checkbox" name="allow_unverified" role="switch" defaultChecked={Boolean(data.config.trust?.allow_unverified)} /></label><div className="form-grid"><Field label="Tentativas por ciclo"><input name="attempts" type="number" min="1" max="100" defaultValue={data.config.policy.max_attempts} required /></Field><Field label="Timeout (segundos)"><input name="timeout" type="number" min="1" max="86400" defaultValue={data.config.policy.timeout_secs} required /></Field></div></section><section className="settings-section"><h2><CircleDollarSign size={17} />Padrões de orçamento</h2><div className="form-grid"><Field label="Orçamento por tarefa (USD)"><input name="budget" type="number" min="0" step="0.01" defaultValue={data.config.policy.cost_ceiling_micros / 1_000_000} required /></Field><Field label="Tokens por tarefa"><input name="tokens" type="number" min="1" defaultValue={data.config.policy.token_budget} required /></Field></div></section><section className="settings-section"><h2><SlidersHorizontal size={17} />Workspace e contexto</h2><Field label="Modo de workspace"><select name="mode" defaultValue={data.config.workspace.default_mode}><option value="branch">Branch atual · um escritor por vez</option><option value="worktree">Worktree isolada por tarefa</option></select></Field><div className="form-grid"><Field label="Contexto máximo (bytes)"><input name="context" type="number" min="1000" defaultValue={data.config.policy.context_bytes} required /></Field><Field label="Output registrado (bytes)"><input name="output" type="number" min="100" defaultValue={data.config.policy.output_bytes} required /></Field></div></section><section className="settings-section"><h2>Sobre este projeto</h2><dl className="about-list"><dt>Diretório</dt><dd className="mono">{data.project.path}</dd><dt>Persistência</dt><dd>SQLite local</dd><dt>Versão</dt><dd>{data.version}</dd></dl></section></AsyncForm><ProfilesSection data={data} onError={setSectionError} /><RuntimeMcpSection data={data} /><MarketplaceSourcesSection data={data} onError={setSectionError} /></div>;
+
+  const navGroups = [
+    {
+      label: 'Geral',
+      items: [
+        { id: 'general' as const, title: 'Políticas e orçamento', icon: SlidersHorizontal },
+        { id: 'profiles' as const, title: 'Perfis', icon: Users },
+      ],
+    },
+    {
+      label: 'Extensões e MCP',
+      items: [
+        { id: 'mcp' as const, title: 'Servidores MCP', icon: Plug },
+        { id: 'marketplace' as const, title: 'Fontes do Marketplace', icon: Store },
+      ],
+    },
+  ];
+
+  return (
+    <div className="settings-shell">
+      <aside className="settings-nav" aria-label="Seções de configurações">
+        {navGroups.map(group => (
+          <div className="settings-nav-group" key={group.label}>
+            <p className="eyebrow">{group.label}</p>
+            {group.items.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className={`settings-nav-item ${section === item.id ? 'active' : ''}`}
+                aria-current={section === item.id ? 'page' : undefined}
+                onClick={() => {
+                  setSection(item.id);
+                  setSectionError(null);
+                }}
+              >
+                <item.icon size={15} />
+                <span>{item.title}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </aside>
+
+      <div className="settings-pane">
+        <div className="settings-page">
+          <ErrorBox message={sectionError} />
+          {section === 'general' && (
+            <>
+              <PageHead title="Políticas e orçamento" eyebrow="Configurações" />
+              {saved && (
+                <div className="success-inline" role="status">
+                  <Check size={16} />
+                  Configurações salvas
+                </div>
+              )}
+              <AsyncForm
+                label="Salvar configurações"
+                icon={Save}
+                submit={async form => {
+                  const config = {
+                    ...data.config,
+                    workspace: { default_mode: String(form.get('mode')) },
+                    policy: {
+                      ...data.config.policy,
+                      strict_budget: form.get('strict') === 'on',
+                      require_red: form.get('red') === 'on',
+                      max_attempts: Number(form.get('attempts')),
+                      timeout_secs: Number(form.get('timeout')),
+                      context_bytes: Number(form.get('context')),
+                      output_bytes: Number(form.get('output')),
+                      cost_ceiling_micros: Math.round(Number(form.get('budget')) * 1_000_000),
+                      token_budget: Number(form.get('tokens')),
+                    },
+                    trust: { allow_unverified: form.get('allow_unverified') === 'on' },
+                  };
+                  await api('config', 'PUT', config);
+                  setSaved(true);
+                  toast('Configurações salvas', 'success');
+                }}
+              >
+                <section className="settings-section">
+                  <h2>
+                    <ShieldCheck size={17} />
+                    Políticas de execução
+                  </h2>
+                  <label className="setting-switch">
+                    <span>
+                      <strong>Orçamento estrito</strong>
+                      <small>
+                        Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados
+                        neste modo.
+                      </small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      name="strict"
+                      role="switch"
+                      defaultChecked={data.config.policy.strict_budget}
+                    />
+                  </label>
+                  <label className="setting-switch">
+                    <span>
+                      <strong>Verificação inicial deve falhar</strong>
+                      <small>
+                        Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.
+                      </small>
+                    </span>
+                    <input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} />
+                  </label>
+                  <label className="setting-switch">
+                    <span>
+                      <strong>Permitir extensões não verificadas</strong>
+                      <small>
+                        Habilita a instalação de pacotes unverified quando confirmados explicitamente na tela de
+                        instalação.
+                      </small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      name="allow_unverified"
+                      role="switch"
+                      defaultChecked={Boolean(data.config.trust?.allow_unverified)}
+                    />
+                  </label>
+                  <div className="form-grid">
+                    <Field label="Tentativas por ciclo">
+                      <input
+                        name="attempts"
+                        type="number"
+                        min="1"
+                        max="100"
+                        defaultValue={data.config.policy.max_attempts}
+                        required
+                      />
+                    </Field>
+                    <Field label="Timeout (segundos)">
+                      <input
+                        name="timeout"
+                        type="number"
+                        min="1"
+                        max="86400"
+                        defaultValue={data.config.policy.timeout_secs}
+                        required
+                      />
+                    </Field>
+                  </div>
+                </section>
+                <section className="settings-section">
+                  <h2>
+                    <CircleDollarSign size={17} />
+                    Padrões de orçamento
+                  </h2>
+                  <div className="form-grid">
+                    <Field label="Orçamento por tarefa (USD)">
+                      <input
+                        name="budget"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        defaultValue={data.config.policy.cost_ceiling_micros / 1_000_000}
+                        required
+                      />
+                    </Field>
+                    <Field label="Tokens por tarefa">
+                      <input
+                        name="tokens"
+                        type="number"
+                        min="1"
+                        defaultValue={data.config.policy.token_budget}
+                        required
+                      />
+                    </Field>
+                  </div>
+                </section>
+                <section className="settings-section">
+                  <h2>
+                    <SlidersHorizontal size={17} />
+                    Workspace e contexto
+                  </h2>
+                  <Field label="Modo de workspace">
+                    <select name="mode" defaultValue={data.config.workspace.default_mode}>
+                      <option value="branch">Branch atual · um escritor por vez</option>
+                      <option value="worktree">Worktree isolada por tarefa</option>
+                    </select>
+                  </Field>
+                  <div className="form-grid">
+                    <Field label="Contexto máximo (bytes)">
+                      <input
+                        name="context"
+                        type="number"
+                        min="1000"
+                        defaultValue={data.config.policy.context_bytes}
+                        required
+                      />
+                    </Field>
+                    <Field label="Output registrado (bytes)">
+                      <input
+                        name="output"
+                        type="number"
+                        min="100"
+                        defaultValue={data.config.policy.output_bytes}
+                        required
+                      />
+                    </Field>
+                  </div>
+                </section>
+                <section className="settings-section">
+                  <h2>Sobre este projeto</h2>
+                  <dl className="about-list">
+                    <dt>Diretório</dt>
+                    <dd className="mono">{data.project.path}</dd>
+                    <dt>Persistência</dt>
+                    <dd>SQLite local</dd>
+                    <dt>Versão</dt>
+                    <dd>{data.version}</dd>
+                  </dl>
+                </section>
+              </AsyncForm>
+            </>
+          )}
+          {section === 'profiles' && <ProfilesSection data={data} onError={setSectionError} />}
+          {section === 'mcp' && <RuntimeMcpSection data={data} />}
+          {section === 'marketplace' && <MarketplaceSourcesSection data={data} onError={setSectionError} />}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 interface RuntimeMcpServer {
