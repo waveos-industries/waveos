@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Urgent,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
@@ -110,6 +120,8 @@ pub struct Task {
     pub permission_pending: Option<String>,
     #[serde(default)]
     pub workspace_key: Option<String>,
+    #[serde(default)]
+    pub priority: Priority,
 }
 
 impl Task {
@@ -138,6 +150,7 @@ impl Task {
             require_red: None,
             permission_pending: None,
             workspace_key: None,
+            priority: Priority::Medium,
         }
     }
 }

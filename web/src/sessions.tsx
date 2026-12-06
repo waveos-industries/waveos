@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   Bot,
@@ -20,7 +20,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { api, useResource } from './api';
+import { api } from './api';
 import {
   AsyncForm,
   Button,
@@ -30,13 +30,25 @@ import {
   ErrorBox,
   Field,
   Loading,
+  PriorityBadge,
   StateBadge,
   TaskRow,
   toast,
 } from './components';
 import { Markdown } from './markdown';
 import { activeStates, columns, filtered, stateNames, usd } from './model';
-import type { Detail, Event, Evidence, Snapshot, Task } from './types';
+import type { Detail, Event, Evidence, Priority, Snapshot, Task } from './types';
+
+const priorityWeight: Record<Priority, number> = {
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+function byPriority(a: Task, b: Task) {
+  return (priorityWeight[b.priority ?? 'medium'] ?? 2) - (priorityWeight[a.priority ?? 'medium'] ?? 2);
+}
 
 export function transformTimelineEvents(events: readonly Event[]): Event[] {
   const result: Event[] = [];
@@ -93,9 +105,9 @@ export function Sessions({
   const doneIds = new Set(data.tasks.filter(t => t.state === 'Done').map(t => t.id));
   const pendingDeps = (task: Task) => task.dependencies.filter(dep => !doneIds.has(dep)).length;
 
-  const baseTasks = filtered(data.tasks, search).filter(
-    task => (showArchived || !task.archived) && (!onlyOpen || task.state !== 'Canceled'),
-  );
+  const baseTasks = filtered(data.tasks, search)
+    .filter(task => (showArchived || !task.archived) && (!onlyOpen || task.state !== 'Canceled'))
+    .sort(byPriority);
 
   const tasks = isList
     ? baseTasks.filter(task => {
@@ -285,7 +297,10 @@ export function Sessions({
                               Revisão
                             </span>
                           ) : (
-                            <ArrowUpRight size={13} />
+                            <>
+                              <PriorityBadge priority={task.priority} />
+                              <ArrowUpRight size={13} />
+                            </>
                           )}
                         </div>
                         <h3>{task.title}</h3>
@@ -421,7 +436,8 @@ export function SessionDetail({
   openFiles: (task: Task) => void;
   followup: (task: Task) => void;
 }) {
-  const { data: detail, error } = useResource<Detail>(`tasks/${encodeURIComponent(id)}`, 1500);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'conversation' | 'evidence' | 'context'>('conversation');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -429,6 +445,27 @@ export function SessionDetail({
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let disposed = false;
+    api<Detail>(`tasks/${encodeURIComponent(id)}`, 'GET', undefined, controller.signal)
+      .then(next => {
+        if (!disposed) {
+          setDetail(next);
+          setError(null);
+        }
+      })
+      .catch(err => {
+        if (!disposed && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setError(err instanceof Error ? err.message : 'Falha ao carregar sessão');
+        }
+      });
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  }, [id, data]);
 
   if (!detail) return error ? <ErrorBox message={error} /> : <Loading />;
   const task = data.tasks.find(item => item.id === id) ?? detail.task;

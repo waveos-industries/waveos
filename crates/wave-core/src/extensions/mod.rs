@@ -1,5 +1,6 @@
 pub mod agent_plugin;
 pub mod cache;
+pub mod hosted_mcp;
 pub mod lifecycle;
 pub mod manifest;
 pub mod mcp_probe;

@@ -301,6 +301,17 @@ impl Engine {
                 .await?;
             let mut provider_session = None;
             let output = if model.transport == Transport::Acp {
+                let hosted_mcp = crate::extensions::hosted_mcp::HostedMcp::start(
+                    self.root.clone(),
+                    self.store.clone(),
+                    id.to_owned(),
+                )
+                .await
+                .ok();
+                let mut session_mcps = extensions.mcp_servers.clone();
+                if let Some(hosted) = &hosted_mcp {
+                    session_mcps.push(hosted.mcp_server());
+                }
                 match self
                     .acp_stream(
                         id,
@@ -310,7 +321,7 @@ impl Engine {
                             prompt: &prompt,
                             model: &model.name,
                             approved_tools: &approved,
-                            mcp_servers: &extensions.mcp_servers,
+                            mcp_servers: &session_mcps,
                             timeout,
                             output_limit: self.config.policy.output_bytes,
                         },
@@ -323,7 +334,7 @@ impl Engine {
                             id: response.session_id.clone(),
                             resumable: response.resumable,
                         });
-                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","mcp_servers":extensions.mcp_servers.len(),"skills":extensions.skills.len()})).await?;
+                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
                     Err(AcpStreamError::Agent(wave_acp::Error::Permission { hash, title })) => {

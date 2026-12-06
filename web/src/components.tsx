@@ -1,7 +1,19 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { AlertCircle, Check, CheckCircle2, ChevronRight, Info, LoaderCircle, Plus, ShieldAlert, X, type LucideIcon } from 'lucide-react';
 import { stateNames, usd } from './model';
-import type { Task } from './types';
+import type { Priority, Task } from './types';
+
+const priorityLabels: Record<Priority, string> = {
+  low: 'Baixa',
+  medium: 'Média',
+  high: 'Alta',
+  urgent: 'Urgente',
+};
+
+export function PriorityBadge({ priority }: { priority?: Priority }) {
+  if (!priority || priority === 'medium') return null;
+  return <span className={`priority-badge priority-${priority}`}>{priorityLabels[priority]}</span>;
+}
 
 export type ToastTone = 'neutral' | 'success' | 'attention' | 'error';
 
@@ -304,6 +316,7 @@ export function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
         <strong>{task.title}</strong>
         <small>{task.id}</small>
       </span>
+      <PriorityBadge priority={task.priority} />
       <StateBadge task={task} />
       <span className="mono muted">{usd(task.spent_micros)}</span>
       <ChevronRight size={15} />

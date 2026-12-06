@@ -23,6 +23,7 @@ pub(super) struct Input {
     cost_ceiling_micros: Option<u64>,
     token_budget: Option<u64>,
     require_red: Option<bool>,
+    priority: Option<wave_core::domain::Priority>,
 }
 
 fn populate(task: &mut Task, input: Input) -> Result<()> {
@@ -44,6 +45,9 @@ fn populate(task: &mut Task, input: Input) -> Result<()> {
     task.sections = input.sections.unwrap_or_default();
     task.dependencies = input.dependencies.unwrap_or_default();
     task.require_red = input.require_red;
+    if let Some(priority) = input.priority {
+        task.priority = priority;
+    }
     if let Some(cost) = input.cost_ceiling_micros {
         anyhow::ensure!(cost <= i64::MAX as u64, "Orçamento muito grande");
         task.cost_ceiling_micros = cost;

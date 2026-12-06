@@ -4411,3 +4411,26 @@ tr:last-child td {
 .mcp-row-action {
   flex-shrink: 0;
 }
+
+.priority-badge {
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.priority-urgent {
+  color: var(--destructive);
+  background: var(--destructive-tint);
+}
+
+.priority-high {
+  color: var(--attn);
+  background: var(--attn-tint);
+}
+
+.priority-low {
+  color: var(--subtle);
+  background: var(--hover);
+}
