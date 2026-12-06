@@ -1,11 +1,20 @@
-import { useEffect, useState } from 'react';
-import type { Snapshot, Task } from './types';
+import { useEffect, useState } from "react";
+import type { Snapshot, Task } from "./types";
 
-export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`/api/${path}`, { method, signal, headers: { 'Content-Type': 'application/json', 'X-WaveOS-Client': 'web' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const raw=await response.text();
+export async function api<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/${path}`, {
+    method,
+    signal,
+    headers: { "Content-Type": "application/json", "X-WaveOS-Client": "web" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const raw = await response.text();
   let data;
-  try{data=JSON.parse(raw);}catch{throw new Error(raw || `Erro HTTP ${response.status}`);}
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error(raw || `Erro HTTP ${response.status}`);
+  }
   if (!response.ok) throw new Error(data.error || `Erro HTTP ${response.status}`);
   return data as T;
 }
@@ -18,15 +27,20 @@ export function useResource<T>(path: string, interval = 0) {
     let disposed = false;
     async function load() {
       try {
-        const data = await api<T>(path, 'GET', undefined, controller.signal);
+        const data = await api<T>(path, "GET", undefined, controller.signal);
         if (!disposed) setState({ data, error: null });
       } catch (error) {
-        if (!disposed) setState(previous => ({ ...previous, error: error instanceof Error ? error.message : 'Falha na conexão' }));
+        if (!disposed)
+          setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Falha na conexão" }));
       }
       if (!disposed && interval) timer = setTimeout(load, interval);
     }
     void load();
-    return () => { disposed = true; controller.abort(); clearTimeout(timer); };
+    return () => {
+      disposed = true;
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [path, interval]);
   return state;
 }
@@ -38,17 +52,46 @@ export function useSnapshot() {
   useEffect(() => {
     const controller = new AbortController();
     let disposed = false;
-    api<Snapshot>('snapshot', 'GET', undefined, controller.signal).then(value => { if (!disposed) setData(previous => previous ?? value); }).catch(error => { if (!disposed) setError(String(error)); });
-    const source = new EventSource('/api/events');
-    source.onopen = () => { setConnected(true); setError(null); };
-    source.addEventListener('snapshot', event => {
-      try { setData(JSON.parse(event.data) as Snapshot); setConnected(true); setError(null); }
-      catch { setError('Resposta inválida do servidor'); }
+    api<Snapshot>("snapshot", "GET", undefined, controller.signal)
+      .then((value) => {
+        if (!disposed) setData((previous) => previous ?? value);
+      })
+      .catch((error) => {
+        if (!disposed) setError(String(error));
+      });
+    const source = new EventSource("/api/events");
+    source.onopen = () => {
+      setConnected(true);
+      setError(null);
+    };
+    source.addEventListener("snapshot", (event) => {
+      try {
+        setData(JSON.parse(event.data) as Snapshot);
+        setConnected(true);
+        setError(null);
+      } catch {
+        setError("Resposta inválida do servidor");
+      }
     });
-    source.addEventListener('problem', event => setError((event as MessageEvent).data));
+    source.addEventListener("problem", (event) => setError((event as MessageEvent).data));
     source.onerror = () => setConnected(false);
-    return () => { disposed = true; controller.abort(); source.close(); };
+    return () => {
+      disposed = true;
+      controller.abort();
+      source.close();
+    };
   }, []);
-  function upsert(task:Task) {setData(previous=>previous ? {...previous,tasks:previous.tasks.some(item=>item.id===task.id)?previous.tasks.map(item=>item.id===task.id?task:item):[...previous.tasks,task]}:previous);}
+  function upsert(task: Task) {
+    setData((previous) =>
+      previous
+        ? {
+            ...previous,
+            tasks: previous.tasks.some((item) => item.id === task.id)
+              ? previous.tasks.map((item) => (item.id === task.id ? task : item))
+              : [...previous.tasks, task],
+          }
+        : previous,
+    );
+  }
   return { data, connected, error, upsert };
 }
