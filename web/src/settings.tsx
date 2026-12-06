@@ -307,50 +307,45 @@ function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
         </div>
       )}
       {visible.length ? (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Runtime</th>
-                <th>Servidor</th>
-                <th>Transporte</th>
-                <th>Alvo</th>
-                <th>Variáveis</th>
-                <th>Ação</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map(server => {
-                const rowKey = `${server.runtime}:${server.source_path}:${server.name}`;
-                const alreadyInstalled = installedOrigins.has(`runtime:${server.runtime}:${server.name}`);
-                return (
-                  <tr key={rowKey}>
-                    <td>{server.runtime}</td>
-                    <td className="mono">{server.name}</td>
-                    <td className="mono">{server.transport}</td>
-                    <td className="mono">{server.target}</td>
-                    <td className="mono muted">{server.env_keys.length ? server.env_keys.join(', ') : '—'}</td>
-                    <td>
-                      {alreadyInstalled ? (
-                        <span className="connection-pill configured">
-                          <i />
-                          Instalado
-                        </span>
-                      ) : (
-                        <Button
-                          icon={Download}
-                          disabled={importing === rowKey}
-                          onClick={() => void importServer(server)}
-                        >
-                          {importing === rowKey ? 'Importando…' : 'Importar'}
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="mcp-list">
+          {visible.map(server => {
+            const rowKey = `${server.runtime}:${server.source_path}:${server.name}`;
+            const alreadyInstalled = installedOrigins.has(`runtime:${server.runtime}:${server.name}`);
+            return (
+              <div className="mcp-row" key={rowKey}>
+                <span className="mcp-row-icon">
+                  <Plug size={15} />
+                </span>
+                <div className="mcp-row-body">
+                  <div className="mcp-row-head">
+                    <strong className="mono">{server.name}</strong>
+                    <span className="mcp-badge">{server.transport}</span>
+                    {selectedRuntime === 'all' && <span className="mcp-badge">{server.runtime}</span>}
+                  </div>
+                  <p className="mcp-row-meta mono">
+                    {server.target}
+                    {server.env_keys.length > 0 && ` · ${server.env_keys.join(', ')}`}
+                  </p>
+                </div>
+                <div className="mcp-row-action">
+                  {alreadyInstalled ? (
+                    <span className="connection-pill configured">
+                      <i />
+                      Instalado
+                    </span>
+                  ) : (
+                    <Button
+                      icon={Download}
+                      disabled={importing === rowKey}
+                      onClick={() => void importServer(server)}
+                    >
+                      {importing === rowKey ? 'Importando…' : 'Importar'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <p className="muted">Nenhum servidor MCP detectado nas CLIs locais.</p>
