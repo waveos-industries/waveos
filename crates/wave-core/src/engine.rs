@@ -225,12 +225,14 @@ impl Engine {
         let mut pinned_skills = None;
         let sessions = SessionService::new(self.store.clone());
         let has_baseline = self.store.has_evidence(id, "before", &task.verify).await?;
-        if task.require_red.unwrap_or(self.config.policy.require_red) && !has_baseline {
+        let require_red = task.require_red.unwrap_or(self.config.policy.require_red);
+        if require_red && !has_baseline {
             let evidence = self.verify(&task, &workspace, "before", redactor).await?;
             if evidence.exit_code == Some(0) {
                 return Err(Error::Invalid("Baseline verification already passes; choose a test that detects missing behavior or explicitly disable require_red for this project".into()));
             }
         }
+        let initial_fingerprint = workspace.fingerprint().await?;
         self.store.transition(id, State::InProgress, None).await?;
         let mut feedback = String::new();
         loop {
@@ -368,6 +370,19 @@ impl Engine {
                 .await?;
             let evidence = self.verify(&task, &workspace, "after", redactor).await?;
             if evidence.exit_code == Some(0) {
+                if !require_red && evidence.fingerprint == initial_fingerprint {
+                    self.store
+                        .transition(
+                            id,
+                            State::NeedsYou,
+                            Some(
+                                "O agente finalizou sem alterar arquivos no workspace; revise a resposta e aprove ou envie novas instruções."
+                                    .into(),
+                            ),
+                        )
+                        .await?;
+                    return Ok(());
+                }
                 self.store.transition(id, State::Done, None).await?;
                 return Ok(());
             }

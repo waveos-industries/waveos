@@ -25,15 +25,43 @@ interface RuntimeMcpServer {
 
 function RuntimeMcpSection() {
   const { data, error } = useResource<{ servers: RuntimeMcpServer[] }>('mcp/runtime');
+  const [selectedRuntime, setSelectedRuntime] = useState<string>('all');
   const servers = data?.servers ?? [];
+  const runtimeCounts = new Map<string, number>();
+  for (const server of servers) {
+    runtimeCounts.set(server.runtime, (runtimeCounts.get(server.runtime) ?? 0) + 1);
+  }
+  const runtimes = Array.from(runtimeCounts.entries());
+  const visible = selectedRuntime === 'all' ? servers : servers.filter(s => s.runtime === selectedRuntime);
+
   return (
     <section className="settings-section">
       <h2><Plug size={17} />Servidores MCP detectados nas CLIs</h2>
       <p className="panel-lead" style={{ marginBottom: 14 }}>
-        Leitura somente-leitura das configurações locais de Claude Code, Codex, Cursor e Gemini CLI (nenhum segredo é exibido).
+        Leitura somente-leitura das configurações e plugins locais de Claude Code, Codex, Cursor, Gemini CLI, OpenCode,
+        GitHub Copilot CLI e Antigravity (nenhum segredo é exibido).
       </p>
       <ErrorBox message={error} />
-      {servers.length ? (
+      {runtimes.length > 0 && (
+        <div className="inline-actions" style={{ marginBottom: 14 }}>
+          <Button
+            tone={selectedRuntime === 'all' ? 'primary' : 'quiet'}
+            onClick={() => setSelectedRuntime('all')}
+          >
+            Todos ({servers.length})
+          </Button>
+          {runtimes.map(([name, count]) => (
+            <Button
+              key={name}
+              tone={selectedRuntime === name ? 'primary' : 'quiet'}
+              onClick={() => setSelectedRuntime(name)}
+            >
+              {name} ({count})
+            </Button>
+          ))}
+        </div>
+      )}
+      {visible.length ? (
         <div className="table-scroll">
           <table>
             <thead>
@@ -46,7 +74,7 @@ function RuntimeMcpSection() {
               </tr>
             </thead>
             <tbody>
-              {servers.map(server => (
+              {visible.map(server => (
                 <tr key={`${server.runtime}:${server.source_path}:${server.name}`}>
                   <td>{server.runtime}</td>
                   <td className="mono">{server.name}</td>

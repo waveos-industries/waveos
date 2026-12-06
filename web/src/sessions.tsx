@@ -36,7 +36,42 @@ import {
 } from './components';
 import { Markdown } from './markdown';
 import { activeStates, columns, filtered, stateNames, usd } from './model';
-import type { Detail, Evidence, Snapshot, Task } from './types';
+import type { Detail, Event, Evidence, Snapshot, Task } from './types';
+
+export function transformTimelineEvents(events: readonly Event[]): Event[] {
+  const result: Event[] = [];
+
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index];
+    const previous = result[result.length - 1];
+
+    if (
+      event.kind === 'tool_activity' &&
+      event.payload === 'Ferramenta em execução' &&
+      (previous?.kind === 'tool_activity' || events[index + 1]?.kind === 'tool_activity')
+    ) {
+      continue;
+    }
+
+    if (
+      event.kind === 'agent_chunk' &&
+      events[index - 1]?.kind === 'agent_chunk' &&
+      previous?.kind === 'agent_chunk' &&
+      typeof previous.payload === 'string' &&
+      typeof event.payload === 'string'
+    ) {
+      result[result.length - 1] = {
+        ...previous,
+        payload: previous.payload + event.payload,
+        created_at: event.created_at,
+      };
+    } else {
+      result.push({ ...event });
+    }
+  }
+
+  return result;
+}
 
 export function Sessions({
   data,
@@ -298,7 +333,7 @@ export function SessionDetail({
 
   if (!detail) return error ? <ErrorBox message={error} /> : <Loading />;
   const task = data.tasks.find(item => item.id === id) ?? detail.task;
-  const events = detail.events;
+  const events = transformTimelineEvents(detail.events);
 
   async function action(name: string) {
     setBusy(true);
