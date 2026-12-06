@@ -1,28 +1,427 @@
-import { useState } from 'react';
-import { ArrowUpRight, ChevronRight, Code2, File, FileCode2, FolderGit2, GitBranch, GitCompareArrows, Plus, Save, Search, Square, Terminal as TerminalIcon } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  FileCode2,
+  Folder,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  GitCompareArrows,
+  Save,
+  Search,
+  Square,
+  Terminal as TerminalIcon,
+  X,
+} from 'lucide-react';
 import { api, useResource } from './api';
-import { Button, Empty, ErrorBox, Loading, PageHead } from './components';
+import { Button, Empty, ErrorBox, Loading, PageHead, toast } from './components';
+import { highlightLine } from './highlight';
 import { activeStates } from './model';
 import type { Snapshot, Task } from './types';
 
-export function Worktrees({ data, openFiles, open }: { data: Snapshot; openFiles: (task?: Task) => void; open: (task: Task) => void }) {
+interface TreeNode {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+  children: TreeNode[];
+}
+
+function buildFileTree(paths: string[]): TreeNode[] {
+  const root: TreeNode[] = [];
+
+  for (const fullPath of paths) {
+    const parts = fullPath.split('/').filter(Boolean);
+    let level = root;
+    let acc = '';
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      acc = acc ? `${acc}/${part}` : part;
+      const isFile = i === parts.length - 1;
+      let existing = level.find(node => node.name === part && node.kind === (isFile ? 'file' : 'dir'));
+      if (!existing) {
+        existing = { name: part, path: acc, kind: isFile ? 'file' : 'dir', children: [] };
+        level.push(existing);
+      }
+      level = existing.children;
+    }
+  }
+
+  function sortNodes(nodes: TreeNode[]): TreeNode[] {
+    nodes.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const node of nodes) {
+      if (node.children.length) sortNodes(node.children);
+    }
+    return nodes;
+  }
+
+  return sortNodes(root);
+}
+
+function FileTreeBranch({
+  nodes,
+  depth,
+  selected,
+  mode,
+  expanded,
+  forceExpand,
+  onToggleDir,
+  onSelectFile,
+}: {
+  nodes: TreeNode[];
+  depth: number;
+  selected: string | null;
+  mode: 'files' | 'diff';
+  expanded: Record<string, boolean>;
+  forceExpand: boolean;
+  onToggleDir: (path: string) => void;
+  onSelectFile: (path: string) => void;
+}) {
+  return (
+    <>
+      {nodes.map(node => {
+        if (node.kind === 'dir') {
+          const isOpen = forceExpand || expanded[node.path] === true;
+          return (
+            <div key={node.path}>
+              <button
+                type="button"
+                className="tree-dir"
+                style={{ paddingLeft: `${8 + depth * 14}px` }}
+                aria-expanded={isOpen}
+                onClick={() => onToggleDir(node.path)}
+              >
+                {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                {isOpen ? <FolderOpen size={14} /> : <Folder size={14} />}
+                <span>{node.name}</span>
+              </button>
+              {isOpen && (
+                <FileTreeBranch
+                  nodes={node.children}
+                  depth={depth + 1}
+                  selected={selected}
+                  mode={mode}
+                  expanded={expanded}
+                  forceExpand={forceExpand}
+                  onToggleDir={onToggleDir}
+                  onSelectFile={onSelectFile}
+                />
+              )}
+            </div>
+          );
+        }
+        return (
+          <button
+            type="button"
+            key={node.path}
+            className={selected === node.path && mode === 'files' ? 'selected' : ''}
+            style={{ paddingLeft: `${24 + depth * 14}px` }}
+            onClick={() => onSelectFile(node.path)}
+          >
+            <FileCode2 size={14} />
+            <span>{node.name}</span>
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+export function Worktrees({
+  data,
+  openFiles,
+  open,
+}: {
+  data: Snapshot;
+  openFiles: (task?: Task) => void;
+  open: (task: Task) => void;
+}) {
   const worktrees = data.tasks.filter(task => task.workspace && task.mode === 'worktree');
-  return <div className="page-content"><PageHead title="Workspaces" eyebrow="Isolamento de trabalho" /><p className="page-description">Acompanhe o checkout principal e as worktrees preservadas para revisão.</p><section className="panel workspace-card"><span className="workspace-icon"><FolderGit2 size={25} /></span><div className="grow"><h2>{data.project.name}</h2><p className="mono muted">{data.project.path}</p><span className="connection-pill configured"><i />Checkout principal</span></div><Button icon={Code2} onClick={() => openFiles()}>Explorar arquivos</Button></section><div className="section-title"><h2>Worktrees das tarefas</h2><span>{worktrees.length}</span></div>{worktrees.length ? <div className="workspace-grid">{worktrees.map(task => <section className="panel workspace-card" key={task.id}><span className="workspace-icon"><GitBranch size={22} /></span><div className="grow"><button className="text-link" onClick={() => open(task)}>{task.title}</button><p className="mono muted break">{task.workspace}</p><small>{activeStates.includes(task.state) ? 'Em uso' : 'Preservada para revisão'}</small></div><Button icon={GitCompareArrows} title="Ver arquivos e alterações" onClick={() => openFiles(task)} /></section>)}</div> : <Empty icon={GitBranch} title="Cada tarefa pode ter seu próprio espaço">Ao executar uma tarefa em modo worktree, o checkout isolado aparecerá aqui.</Empty>}<section className="info-panel"><GitBranch size={19} /><div><h3>Revise antes de integrar</h3><p>As worktrees isolam arquivos e são preservadas ao terminar. Commits, merges e remoções continuam sob seu controle.</p></div></section></div>;
+  return (
+    <div className="page-content">
+      <PageHead title="Workspaces" eyebrow="Isolamento de trabalho" />
+      <p className="page-description">Acompanhe o checkout principal e as worktrees preservadas para revisão.</p>
+      <section className="panel workspace-card">
+        <span className="workspace-icon">
+          <FolderGit2 size={25} />
+        </span>
+        <div className="grow">
+          <h2>{data.project.name}</h2>
+          <p className="mono muted">{data.project.path}</p>
+          <span className="connection-pill configured">
+            <i />
+            Checkout principal
+          </span>
+        </div>
+        <Button icon={Code2} onClick={() => openFiles()}>
+          Explorar arquivos
+        </Button>
+      </section>
+      <div className="section-title">
+        <h2>Worktrees das tarefas</h2>
+        <span>{worktrees.length}</span>
+      </div>
+      {worktrees.length ? (
+        <div className="workspace-grid">
+          {worktrees.map(task => (
+            <section className="panel workspace-card" key={task.id}>
+              <span className="workspace-icon">
+                <GitBranch size={22} />
+              </span>
+              <div className="grow">
+                <button className="text-link" onClick={() => open(task)}>
+                  {task.title}
+                </button>
+                <p className="mono muted break">{task.workspace}</p>
+                <small>{activeStates.includes(task.state) ? 'Em uso' : 'Preservada para revisão'}</small>
+              </div>
+              <Button icon={GitCompareArrows} title="Ver arquivos e alterações" onClick={() => openFiles(task)} />
+            </section>
+          ))}
+        </div>
+      ) : (
+        <Empty icon={GitBranch} title="Cada tarefa pode ter seu próprio espaço">
+          Ao executar uma tarefa em modo worktree, o checkout isolado aparecerá aqui.
+        </Empty>
+      )}
+      <section className="info-panel">
+        <GitBranch size={19} />
+        <div>
+          <h3>Revise antes de integrar</h3>
+          <p>
+            As worktrees isolam arquivos e são preservadas ao terminar. Commits, merges e remoções continuam sob seu
+            controle.
+          </p>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 export function Files({ data, task }: { data: Snapshot; task?: Task }) {
-  const [selected, setSelected] = useState<string | null>(null); const [search, setSearch] = useState(''); const [mode, setMode] = useState<'files' | 'diff'>('files');
+  const [openFiles, setOpenFiles] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [mode, setMode] = useState<'files' | 'diff'>('files');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const suffix = task ? `?task=${encodeURIComponent(task.id)}` : '';
   const { data: listing, error } = useResource<{ root: string; files: string[] }>(`files${suffix}`, 5000);
-  return <div className="files-view"><aside className="file-tree"><header><FolderGit2 size={14} /><strong>{task ? task.title : data.project.name}</strong></header><label className="search-box"><Search size={14} /><input aria-label="Filtrar arquivos" placeholder="Filtrar arquivos…" value={search} onChange={event => setSearch(event.target.value)} /></label><div className="tree-scroll"><ErrorBox message={error} />{!listing && !error && <Loading />}{listing?.files.filter(path => path.toLowerCase().includes(search.toLowerCase())).map(path => <button key={path} className={selected === path && mode === 'files' ? 'selected' : ''} onClick={() => { setSelected(path); setMode('files'); }}><FileCode2 size={14} /><span>{path}</span></button>)}{listing && !listing.files.length && <p className="empty-table">Nenhum arquivo listado pelo Git.</p>}</div><button className={`tree-diff ${mode === 'diff' ? 'selected' : ''}`} onClick={() => setMode('diff')}><GitCompareArrows size={15} />Alterações do workspace</button></aside><div className="file-body">{mode === 'diff' ? <Diff task={task} /> : selected ? <Editor key={`${task?.id ?? 'root'}:${selected}`} path={selected} task={task} /> : <Empty icon={FileCode2} title="Seu código, no contexto certo">Selecione um arquivo para ler ou editar, ou revise as alterações do workspace.</Empty>}</div></div>;
+
+  const visibleFiles = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return (listing?.files ?? []).filter(path => !term || path.toLowerCase().includes(term));
+  }, [listing, search]);
+
+  const tree = useMemo(() => buildFileTree(visibleFiles), [visibleFiles]);
+
+  function openFile(path: string) {
+    setOpenFiles(previous => (previous.includes(path) ? previous : [...previous, path]));
+    setSelected(path);
+    setMode('files');
+  }
+
+  function closeFile(path: string) {
+    setOpenFiles(previous => {
+      const next = previous.filter(item => item !== path);
+      if (selected === path) {
+        const index = previous.indexOf(path);
+        const fallback = next[Math.min(index, next.length - 1)] ?? null;
+        setSelected(fallback);
+      }
+      return next;
+    });
+  }
+
+  return (
+    <div className="files-view">
+      <aside className="file-tree">
+        <header>
+          <FolderGit2 size={14} />
+          <strong>{task ? task.title : data.project.name}</strong>
+        </header>
+        <label className="search-box">
+          <Search size={14} />
+          <input
+            aria-label="Filtrar arquivos"
+            placeholder="Filtrar arquivos…"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+          />
+        </label>
+        <div className="tree-scroll">
+          <ErrorBox message={error} />
+          {!listing && !error && <Loading />}
+          {listing && visibleFiles.length > 0 && (
+            <FileTreeBranch
+              nodes={tree}
+              depth={0}
+              selected={selected}
+              mode={mode}
+              expanded={expanded}
+              forceExpand={search.trim().length > 0}
+              onToggleDir={path =>
+                setExpanded(previous => ({ ...previous, [path]: !previous[path] }))
+              }
+              onSelectFile={openFile}
+            />
+          )}
+          {listing && !listing.files.length && <p className="empty-table">Nenhum arquivo listado pelo Git.</p>}
+          {listing && listing.files.length > 0 && !visibleFiles.length && (
+            <p className="empty-table">Nenhum arquivo corresponde ao filtro.</p>
+          )}
+        </div>
+        <button className={`tree-diff ${mode === 'diff' ? 'selected' : ''}`} onClick={() => setMode('diff')}>
+          <GitCompareArrows size={15} />
+          Alterações do workspace
+        </button>
+      </aside>
+
+      <div className="file-body">
+        {openFiles.length > 0 && mode === 'files' && (
+          <div className="file-tabs" role="tablist" aria-label="Arquivos abertos">
+            {openFiles.map(filePath => {
+              const name = filePath.split('/').pop() ?? filePath;
+              const isActive = selected === filePath;
+              return (
+                <div key={filePath} className={`file-tab ${isActive ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    title={filePath}
+                    onClick={() => setSelected(filePath)}
+                  >
+                    <FileCode2 size={13} />
+                    <span>{name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="file-tab-close"
+                    aria-label={`Fechar ${name}`}
+                    onClick={() => closeFile(filePath)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {mode === 'diff' ? (
+          <Diff task={task} />
+        ) : selected ? (
+          <Editor
+            key={`${task?.id ?? 'root'}:${selected}`}
+            path={selected}
+            task={task}
+            onClose={() => closeFile(selected)}
+          />
+        ) : (
+          <Empty icon={FileCode2} title="Seu código, no contexto certo">
+            Selecione um arquivo para ler ou editar, ou revise as alterações do workspace.
+          </Empty>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface ParsedDiffLine {
+  kind: 'file' | 'meta' | 'hunk' | 'added' | 'removed' | 'context';
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+function parseUnifiedDiff(diff: string): ParsedDiffLine[] {
+  const result: ParsedDiffLine[] = [];
+  let oldNum = 0;
+  let newNum = 0;
+
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      result.push({ kind: 'file', oldLine: null, newLine: null, text: line.replace(/^diff --git /, '') });
+      continue;
+    }
+    if (
+      line.startsWith('index ') ||
+      line.startsWith('--- ') ||
+      line.startsWith('+++ ') ||
+      line.startsWith('new file') ||
+      line.startsWith('deleted file')
+    ) {
+      result.push({ kind: 'meta', oldLine: null, newLine: null, text: line });
+      continue;
+    }
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      oldNum = Number(hunk[1]);
+      newNum = Number(hunk[2]);
+      result.push({ kind: 'hunk', oldLine: null, newLine: null, text: line });
+      continue;
+    }
+    if (line.startsWith('+')) {
+      result.push({ kind: 'added', oldLine: null, newLine: newNum++, text: line });
+      continue;
+    }
+    if (line.startsWith('-')) {
+      result.push({ kind: 'removed', oldLine: oldNum++, newLine: null, text: line });
+      continue;
+    }
+    result.push({ kind: 'context', oldLine: oldNum ? oldNum++ : null, newLine: newNum ? newNum++ : null, text: line });
+  }
+
+  return result;
 }
 
 function Diff({ task }: { task?: Task }) {
-  const { data, error } = useResource<{ diff: string; truncated: boolean; exit_code: number }>(`diff${task ? `?task=${encodeURIComponent(task.id)}` : ''}`, 2500);
-  return <><div className="file-toolbar"><GitCompareArrows size={15} /><span>Alterações em relação a HEAD</span></div><ErrorBox message={error} />{!data ? !error && <Loading /> : data.exit_code !== 0 ? <pre className="code-view">{data.diff}</pre> : data.diff ? <pre className="diff-view">{data.diff.split('\n').map((line, index) => <span className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : line.startsWith('@@') ? 'hunk' : ''} key={index}>{line}{'\n'}</span>)}</pre> : <Empty icon={GitCompareArrows} title="Nenhuma alteração rastreada">Arquivos novos ainda não rastreados podem ser inspecionados no explorador.</Empty>}{data?.truncated && <p className="error-box">O diff excede o limite de exibição.</p>}</>;
+  const { data, error } = useResource<{ diff: string; truncated: boolean; exit_code: number }>(
+    `diff${task ? `?task=${encodeURIComponent(task.id)}` : ''}`,
+    2500,
+  );
+  const parsed = useMemo(() => (data?.diff ? parseUnifiedDiff(data.diff) : []), [data?.diff]);
+
+  return (
+    <>
+      <div className="file-toolbar">
+        <GitCompareArrows size={15} />
+        <span>Alterações em relação a HEAD</span>
+      </div>
+      <ErrorBox message={error} />
+      {!data ? (
+        !error && <Loading />
+      ) : data.exit_code !== 0 ? (
+        <pre className="code-view">{data.diff}</pre>
+      ) : data.diff ? (
+        <div className="diff-table" role="region" aria-label="Diff do workspace">
+          {parsed.map((row, index) => (
+            <div key={index} className={`diff-row diff-${row.kind}`}>
+              <span className="diff-gutter">{row.oldLine ?? ''}</span>
+              <span className="diff-gutter">{row.newLine ?? ''}</span>
+              <span className="diff-text">{row.text || ' '}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty icon={GitCompareArrows} title="Nenhuma alteração rastreada">
+          Arquivos novos ainda não rastreados podem ser inspecionados no explorador.
+        </Empty>
+      )}
+      {data?.truncated && <p className="error-box">O diff excede o limite de exibição.</p>}
+    </>
+  );
 }
-function Editor({ path, task }: { path: string; task?: Task }) {
-  const { data, error } = useResource<{ path: string; content: string; redacted: boolean }>(`file?path=${encodeURIComponent(path)}${task ? `&task=${encodeURIComponent(task.id)}` : ''}`);
+
+function Editor({ path, task, onClose }: { path: string; task?: Task; onClose: () => void }) {
+  const { data, error } = useResource<{ path: string; content: string; redacted: boolean }>(
+    `file?path=${encodeURIComponent(path)}${task ? `&task=${encodeURIComponent(task.id)}` : ''}`,
+  );
   const [value, setValue] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -40,8 +439,11 @@ function Editor({ path, task }: { path: string; task?: Task }) {
       setValue(null);
       setEditing(false);
       setStatus('Arquivo salvo');
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      toast(`Salvo: ${path}`, 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setStatus(message);
+      toast(message, 'error');
     } finally {
       setBusy(false);
     }
@@ -53,26 +455,173 @@ function Editor({ path, task }: { path: string; task?: Task }) {
     setStatus(null);
   }
 
-  return <>
-    <div className="file-toolbar">
-      <FileCode2 size={15} /><span className="grow mono">{path}</span>
-      {data && !data.redacted && (editing ? <>
-        <Button disabled={busy} onClick={discard}>Descartar</Button>
-        <Button icon={Save} tone="primary" disabled={busy} onClick={() => void save()}>Salvar arquivo</Button>
-      </> : <Button icon={Code2} onClick={() => { setEditing(true); setStatus(null); }}>Editar</Button>)}
-    </div>
-    <ErrorBox message={error} />
-    {status && <p className="file-status" role="status">{status}</p>}
-    {!data ? !error && <Loading /> : editing ?
-      <textarea className="code-editor" aria-label={`Editar ${path}`} spellCheck={false} disabled={busy} value={content} onChange={event => setValue(event.target.value)} /> :
-      <pre className="code-view">{savedContent.split('\n').map((line, index) => <span className="code-line" key={index}><span className="line-number" aria-hidden="true">{index + 1}</span><span>{line || ' '}</span></span>)}</pre>}
-    {data?.redacted && <div className="error-box">Valores sensíveis foram ocultados. A edição está bloqueada para preservar o arquivo.</div>}
-  </>;
+  return (
+    <>
+      <div className="file-toolbar">
+        <FileCode2 size={15} />
+        <span className="grow mono">{path}</span>
+        {data &&
+          !data.redacted &&
+          (editing ? (
+            <>
+              <Button disabled={busy} onClick={discard}>
+                Descartar
+              </Button>
+              <Button icon={Save} tone="primary" disabled={busy} onClick={() => void save()}>
+                Salvar arquivo
+              </Button>
+            </>
+          ) : (
+            <Button
+              icon={Code2}
+              onClick={() => {
+                setEditing(true);
+                setStatus(null);
+              }}
+            >
+              Editar
+            </Button>
+          ))}
+        <Button tone="quiet" icon={X} title="Fechar arquivo" onClick={onClose} />
+      </div>
+      <ErrorBox message={error} />
+      {status && (
+        <p className="file-status" role="status">
+          {status}
+        </p>
+      )}
+      {!data ? (
+        !error && <Loading />
+      ) : editing ? (
+        <textarea
+          className="code-editor"
+          aria-label={`Editar ${path}`}
+          spellCheck={false}
+          disabled={busy}
+          value={content}
+          onChange={event => setValue(event.target.value)}
+        />
+      ) : (
+        <pre className="code-view">
+          {savedContent.split('\n').map((line, index) => (
+            <span className="code-line" key={index}>
+              <span className="line-number" aria-hidden="true">
+                {index + 1}
+              </span>
+              <span>{highlightLine(line, path)}</span>
+            </span>
+          ))}
+        </pre>
+      )}
+      {data?.redacted && (
+        <div className="error-box">
+          Valores sensíveis foram ocultados. A edição está bloqueada para preservar o arquivo.
+        </div>
+      )}
+    </>
+  );
 }
 
 export function Terminal({ data }: { data: Snapshot }) {
-  const [command, setCommand] = useState(''); const [task, setTask] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null);
+  const [command, setCommand] = useState('');
+  const [task, setTask] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const running = busy || data.terminal.active;
-  async function execute(event: React.FormEvent) { event.preventDefault(); if (!command.trim()) return; setBusy(true); setError(null); try { await api('terminal', 'POST', { command, task: task || null }); setCommand(''); } catch (error) { setError(error instanceof Error ? error.message : String(error)); } finally { setBusy(false); } }
-  return <section className="terminal-view"><div className="listing-toolbar"><span className="toolbar-label"><TerminalIcon size={16} />Terminal do projeto</span><span className="spacer" /><select aria-label="Workspace do terminal" value={task} disabled={running} onChange={event => setTask(event.target.value)}><option value="">Checkout principal</option>{data.tasks.filter(task => task.workspace && task.mode === 'worktree').map(task => <option value={task.id} key={task.id}>{task.title}</option>)}</select>{running && <Button icon={Square} tone="danger" onClick={() => void api('terminal/cancel', 'POST').catch(error => setError(error.message))}>Interromper</Button>}</div><div className="terminal-history"><div className="terminal-welcome"><span className="terminal-logo">W</span><div><strong>WaveOS Terminal</strong><p>Comandos shell executados no workspace escolhido, com timeout e saída persistida.</p></div></div>{data.terminal.history.map(entry => <article className="terminal-entry" key={entry.id}><div><span className="blue">❯</span><strong>{entry.command}</strong><span className="spacer" /><small>{entry.state === 'running' ? 'Executando…' : entry.state === 'stopped' ? 'Interrompido' : `exit ${entry.exit_code}`}</small></div><pre>{entry.output || (entry.state === 'running' ? 'Aguardando saída…' : 'Sem saída.')}</pre><small className="muted">{entry.cwd}</small></article>)}</div><ErrorBox message={error} /><form className="terminal-composer" onSubmit={execute}><label className="shell-prompt" htmlFor="terminal-command">❯</label><input id="terminal-command" value={command} onChange={event => setCommand(event.target.value)} placeholder="Digite um comando shell…" disabled={running} autoComplete="off" spellCheck={false} /><Button type="submit" tone="primary" disabled={running || !command.trim()} icon={ArrowUpRight}>Executar</Button></form></section>;
+
+  async function execute(event: React.FormEvent) {
+    event.preventDefault();
+    if (!command.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api('terminal', 'POST', { command, task: task || null });
+      setCommand('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="terminal-view">
+      <div className="listing-toolbar">
+        <span className="toolbar-label">
+          <TerminalIcon size={16} />
+          Terminal do projeto
+        </span>
+        <span className="spacer" />
+        <select
+          aria-label="Workspace do terminal"
+          value={task}
+          disabled={running}
+          onChange={event => setTask(event.target.value)}
+        >
+          <option value="">Checkout principal</option>
+          {data.tasks
+            .filter(item => item.workspace && item.mode === 'worktree')
+            .map(item => (
+              <option value={item.id} key={item.id}>
+                {item.title}
+              </option>
+            ))}
+        </select>
+        {running && (
+          <Button
+            icon={Square}
+            tone="danger"
+            onClick={() => void api('terminal/cancel', 'POST').catch(err => setError(err.message))}
+          >
+            Interromper
+          </Button>
+        )}
+      </div>
+      <div className="terminal-history">
+        <div className="terminal-welcome">
+          <span className="terminal-logo">W</span>
+          <div>
+            <strong>WaveOS Terminal</strong>
+            <p>Comandos shell executados no workspace escolhido, com timeout e saída persistida.</p>
+          </div>
+        </div>
+        {data.terminal.history.map(entry => (
+          <article className="terminal-entry" key={entry.id}>
+            <div>
+              <span className="brand">❯</span>
+              <strong>{entry.command}</strong>
+              <span className="spacer" />
+              <small>
+                {entry.state === 'running'
+                  ? 'Executando…'
+                  : entry.state === 'stopped'
+                    ? 'Interrompido'
+                    : `exit ${entry.exit_code}`}
+              </small>
+            </div>
+            <pre>{entry.output || (entry.state === 'running' ? 'Aguardando saída…' : 'Sem saída.')}</pre>
+            <small className="muted">{entry.cwd}</small>
+          </article>
+        ))}
+      </div>
+      <ErrorBox message={error} />
+      <form className="terminal-composer" onSubmit={execute}>
+        <label className="shell-prompt" htmlFor="terminal-command">
+          ❯
+        </label>
+        <input
+          id="terminal-command"
+          value={command}
+          onChange={event => setCommand(event.target.value)}
+          placeholder="Digite um comando shell…"
+          disabled={running}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <Button type="submit" tone="primary" disabled={running || !command.trim()} icon={ArrowUpRight}>
+          Executar
+        </Button>
+      </form>
+    </section>
+  );
 }

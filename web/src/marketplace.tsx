@@ -264,8 +264,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
       )}
       {tab === "browse" ? (
         <>
-          <div className="palette-search">
-            <Search size={16} />
+          <div className="catalog-search">
+            <Search size={15} />
             <input
               aria-label="Buscar extensões no marketplace"
               placeholder="Buscar extensões, skills ou servidores MCP…"
@@ -274,8 +274,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
             />
           </div>
           {page ? (
-            <section className="panel">
-              <div className="section-title">
+            <section className="catalog-section">
+              <div className="catalog-section-head">
                 <h2>Resultados</h2>
                 <span>{page.total}</span>
               </div>
@@ -297,8 +297,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
             </section>
           ) : sections && sections.sections.length > 0 ? (
             sections.sections.map((section) => (
-              <section className="panel" key={section.id}>
-                <div className="section-title">
+              <section className="catalog-section" key={section.id}>
+                <div className="catalog-section-head">
                   <h2>{section.label}</h2>
                   <span>{section.total}</span>
                 </div>
@@ -738,21 +738,20 @@ function SecretInputField({
 
 function EntryCard({ entry, onInspect }: { entry: CatalogEntry; onInspect: () => void }) {
   return (
-    <article className="panel">
-      <div className="section-title">
-        <strong>{entry.name}</strong>
-        <span className="mono">{entry.version || "latest"}</span>
+    <article className="catalog-card">
+      <div className="catalog-icon">
+        {entry.tier === "unverified" ? <ShieldAlert size={18} /> : <Package size={18} />}
       </div>
-      <p>{entry.description || "Sem descrição."}</p>
-      <div className="inline-actions">
-        <span className="mono">
-          {entry.tier === "unverified" ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />} {entry.tier}
-        </span>
-        <span className="mono">{entry.category}</span>
-        <Button icon={Download} onClick={onInspect}>
-          Instalar
-        </Button>
+      <div className="catalog-body">
+        <div className="catalog-title">
+          <strong>{entry.name}</strong>
+          <span className="catalog-category">{entry.category}</span>
+        </div>
+        <p>{entry.description || "Sem descrição."}</p>
       </div>
+      <Button icon={Download} onClick={onInspect}>
+        Instalar
+      </Button>
     </article>
   );
 }
