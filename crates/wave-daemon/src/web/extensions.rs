@@ -475,3 +475,63 @@ pub(super) async fn runtime_mcp(State(app): State<Shared>) -> ApiResult<Json<Val
             .map_err(|error| anyhow::anyhow!("Falha ao ler inventário MCP: {error}"))?;
     Ok(Json(json!({ "servers": servers })))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImportRuntimeMcpInput {
+    runtime: String,
+    name: String,
+    source_path: String,
+}
+
+pub(super) async fn import_runtime_mcp(
+    State(app): State<Shared>,
+    Json(input): Json<ImportRuntimeMcpInput>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let root = app.root.clone();
+    let runtime = input.runtime.clone();
+    let name = input.name.clone();
+    let source_path = input.source_path.clone();
+    let (slug, dir) = tokio::task::spawn_blocking(move || {
+        wave_core::extensions::runtime_mcp::export_extension_dir(
+            &root,
+            &runtime,
+            &name,
+            &source_path,
+        )
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("Falha ao preparar extensão MCP: {error}"))??;
+    let source = dir.display().to_string();
+    let preview = lifecycle::preview_install(
+        &app.root,
+        &PreviewRequest {
+            source: source.clone(),
+            tier: wave_core::extensions::trust::Tier::Unverified,
+            expected_digest: None,
+        },
+    )
+    .await?;
+    let profile_id = resolve_profile(&app, None).await?;
+    let request = InstallRequest {
+        source,
+        tier: wave_core::extensions::trust::Tier::Unverified,
+        origin_source: format!("runtime:{}", input.runtime),
+        origin_entry: input.name,
+        expected_digest: None,
+        confirm_review_digest: Some(preview.review_digest),
+        allow_unverified: true,
+        profile_id,
+        enabled: true,
+        inputs: BTreeMap::new(),
+    };
+    let trust = wave_core::config::Trust {
+        allow_unverified: true,
+    };
+    let result = lifecycle::install(&app.root, &app.store, &trust, &request).await?;
+    app.notify_change();
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "name": slug, "extension": result })),
+    ))
+}

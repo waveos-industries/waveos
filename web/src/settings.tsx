@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, CircleDollarSign, Download, FileJson, Plug, Plus, RefreshCw, Save, ShieldCheck, SlidersHorizontal, Sparkles, Store, Trash2, Users } from 'lucide-react';
 import { api, useResource } from './api';
-import { AsyncForm, Button, Dialog, ErrorBox, Field, PageHead } from './components';
+import { AsyncForm, Button, Dialog, ErrorBox, Field, PageHead, toast } from './components';
 import { usd } from './model';
 import type { Snapshot, Task } from './types';
 
@@ -11,7 +11,7 @@ export function Settings({ data }: { data: Snapshot }) {
   return <div className="page-content settings-page"><PageHead title="Configurações" eyebrow="WaveOS" />{saved && <div className="success-inline" role="status"><Check size={16} />Configurações salvas</div>}<ErrorBox message={sectionError} /><AsyncForm label="Salvar configurações" icon={Save} submit={async form => {
     const config = { ...data.config, workspace: { default_mode: String(form.get('mode')) }, policy: { ...data.config.policy, strict_budget: form.get('strict') === 'on', require_red: form.get('red') === 'on', max_attempts: Number(form.get('attempts')), timeout_secs: Number(form.get('timeout')), context_bytes: Number(form.get('context')), output_bytes: Number(form.get('output')), cost_ceiling_micros: Math.round(Number(form.get('budget')) * 1_000_000), token_budget: Number(form.get('tokens')) }, trust: { allow_unverified: form.get('allow_unverified') === 'on' } };
     await api('config', 'PUT', config); setSaved(true);
-  }}><section className="settings-section"><h2><ShieldCheck size={17} />Políticas de execução</h2><label className="setting-switch"><span><strong>Orçamento estrito</strong><small>Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados neste modo.</small></span><input type="checkbox" name="strict" role="switch" defaultChecked={data.config.policy.strict_budget} /></label><label className="setting-switch"><span><strong>Verificação inicial deve falhar</strong><small>Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.</small></span><input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} /></label><label className="setting-switch"><span><strong>Permitir extensões não verificadas</strong><small>Habilita a instalação de pacotes unverified quando confirmados explicitamente na tela de instalação.</small></span><input type="checkbox" name="allow_unverified" role="switch" defaultChecked={Boolean(data.config.trust?.allow_unverified)} /></label><div className="form-grid"><Field label="Tentativas por ciclo"><input name="attempts" type="number" min="1" max="100" defaultValue={data.config.policy.max_attempts} required /></Field><Field label="Timeout (segundos)"><input name="timeout" type="number" min="1" max="86400" defaultValue={data.config.policy.timeout_secs} required /></Field></div></section><section className="settings-section"><h2><CircleDollarSign size={17} />Padrões de orçamento</h2><div className="form-grid"><Field label="Orçamento por tarefa (USD)"><input name="budget" type="number" min="0" step="0.01" defaultValue={data.config.policy.cost_ceiling_micros / 1_000_000} required /></Field><Field label="Tokens por tarefa"><input name="tokens" type="number" min="1" defaultValue={data.config.policy.token_budget} required /></Field></div></section><section className="settings-section"><h2><SlidersHorizontal size={17} />Workspace e contexto</h2><Field label="Modo de workspace"><select name="mode" defaultValue={data.config.workspace.default_mode}><option value="branch">Branch atual · um escritor por vez</option><option value="worktree">Worktree isolada por tarefa</option></select></Field><div className="form-grid"><Field label="Contexto máximo (bytes)"><input name="context" type="number" min="1000" defaultValue={data.config.policy.context_bytes} required /></Field><Field label="Output registrado (bytes)"><input name="output" type="number" min="100" defaultValue={data.config.policy.output_bytes} required /></Field></div></section><section className="settings-section"><h2>Sobre este projeto</h2><dl className="about-list"><dt>Diretório</dt><dd className="mono">{data.project.path}</dd><dt>Persistência</dt><dd>SQLite local</dd><dt>Versão</dt><dd>{data.version}</dd></dl></section></AsyncForm><ProfilesSection data={data} onError={setSectionError} /><RuntimeMcpSection /><MarketplaceSourcesSection data={data} onError={setSectionError} /></div>;
+  }}><section className="settings-section"><h2><ShieldCheck size={17} />Políticas de execução</h2><label className="setting-switch"><span><strong>Orçamento estrito</strong><small>Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados neste modo.</small></span><input type="checkbox" name="strict" role="switch" defaultChecked={data.config.policy.strict_budget} /></label><label className="setting-switch"><span><strong>Verificação inicial deve falhar</strong><small>Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.</small></span><input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} /></label><label className="setting-switch"><span><strong>Permitir extensões não verificadas</strong><small>Habilita a instalação de pacotes unverified quando confirmados explicitamente na tela de instalação.</small></span><input type="checkbox" name="allow_unverified" role="switch" defaultChecked={Boolean(data.config.trust?.allow_unverified)} /></label><div className="form-grid"><Field label="Tentativas por ciclo"><input name="attempts" type="number" min="1" max="100" defaultValue={data.config.policy.max_attempts} required /></Field><Field label="Timeout (segundos)"><input name="timeout" type="number" min="1" max="86400" defaultValue={data.config.policy.timeout_secs} required /></Field></div></section><section className="settings-section"><h2><CircleDollarSign size={17} />Padrões de orçamento</h2><div className="form-grid"><Field label="Orçamento por tarefa (USD)"><input name="budget" type="number" min="0" step="0.01" defaultValue={data.config.policy.cost_ceiling_micros / 1_000_000} required /></Field><Field label="Tokens por tarefa"><input name="tokens" type="number" min="1" defaultValue={data.config.policy.token_budget} required /></Field></div></section><section className="settings-section"><h2><SlidersHorizontal size={17} />Workspace e contexto</h2><Field label="Modo de workspace"><select name="mode" defaultValue={data.config.workspace.default_mode}><option value="branch">Branch atual · um escritor por vez</option><option value="worktree">Worktree isolada por tarefa</option></select></Field><div className="form-grid"><Field label="Contexto máximo (bytes)"><input name="context" type="number" min="1000" defaultValue={data.config.policy.context_bytes} required /></Field><Field label="Output registrado (bytes)"><input name="output" type="number" min="100" defaultValue={data.config.policy.output_bytes} required /></Field></div></section><section className="settings-section"><h2>Sobre este projeto</h2><dl className="about-list"><dt>Diretório</dt><dd className="mono">{data.project.path}</dd><dt>Persistência</dt><dd>SQLite local</dd><dt>Versão</dt><dd>{data.version}</dd></dl></section></AsyncForm><ProfilesSection data={data} onError={setSectionError} /><RuntimeMcpSection data={data} /><MarketplaceSourcesSection data={data} onError={setSectionError} /></div>;
 }
 
 interface RuntimeMcpServer {
@@ -23,16 +23,37 @@ interface RuntimeMcpServer {
   env_keys: string[];
 }
 
-function RuntimeMcpSection() {
+function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
   const { data, error } = useResource<{ servers: RuntimeMcpServer[] }>('mcp/runtime');
   const [selectedRuntime, setSelectedRuntime] = useState<string>('all');
+  const [importing, setImporting] = useState<string | null>(null);
   const servers = data?.servers ?? [];
+  const installedOrigins = new Set(
+    snapshot.extensions.map(ext => `${ext.extension.origin_source}:${ext.extension.origin_entry}`),
+  );
   const runtimeCounts = new Map<string, number>();
   for (const server of servers) {
     runtimeCounts.set(server.runtime, (runtimeCounts.get(server.runtime) ?? 0) + 1);
   }
   const runtimes = Array.from(runtimeCounts.entries());
   const visible = selectedRuntime === 'all' ? servers : servers.filter(s => s.runtime === selectedRuntime);
+
+  async function importServer(server: RuntimeMcpServer) {
+    const key = `${server.runtime}:${server.source_path}:${server.name}`;
+    setImporting(key);
+    try {
+      const res = await api<{ name: string }>('mcp/runtime/import', 'POST', {
+        runtime: server.runtime,
+        name: server.name,
+        source_path: server.source_path,
+      });
+      toast(`MCP "${res.name}" importado para o WaveOS`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setImporting(null);
+    }
+  }
 
   return (
     <section className="settings-section">
@@ -71,18 +92,39 @@ function RuntimeMcpSection() {
                 <th>Transporte</th>
                 <th>Alvo</th>
                 <th>Variáveis</th>
+                <th>Ação</th>
               </tr>
             </thead>
             <tbody>
-              {visible.map(server => (
-                <tr key={`${server.runtime}:${server.source_path}:${server.name}`}>
-                  <td>{server.runtime}</td>
-                  <td className="mono">{server.name}</td>
-                  <td className="mono">{server.transport}</td>
-                  <td className="mono">{server.target}</td>
-                  <td className="mono muted">{server.env_keys.length ? server.env_keys.join(', ') : '—'}</td>
-                </tr>
-              ))}
+              {visible.map(server => {
+                const rowKey = `${server.runtime}:${server.source_path}:${server.name}`;
+                const alreadyInstalled = installedOrigins.has(`runtime:${server.runtime}:${server.name}`);
+                return (
+                  <tr key={rowKey}>
+                    <td>{server.runtime}</td>
+                    <td className="mono">{server.name}</td>
+                    <td className="mono">{server.transport}</td>
+                    <td className="mono">{server.target}</td>
+                    <td className="mono muted">{server.env_keys.length ? server.env_keys.join(', ') : '—'}</td>
+                    <td>
+                      {alreadyInstalled ? (
+                        <span className="connection-pill configured">
+                          <i />
+                          Instalado
+                        </span>
+                      ) : (
+                        <Button
+                          icon={Download}
+                          disabled={importing === rowKey}
+                          onClick={() => void importServer(server)}
+                        >
+                          {importing === rowKey ? 'Importando…' : 'Importar'}
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

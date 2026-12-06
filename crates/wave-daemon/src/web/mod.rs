@@ -429,6 +429,10 @@ fn routes(app: Shared) -> Router {
         )
         .route("/api/oauth/callback", get(extensions::oauth_callback))
         .route("/api/mcp/runtime", get(extensions::runtime_mcp))
+        .route(
+            "/api/mcp/runtime/import",
+            post(extensions::import_runtime_mcp),
+        )
         .route("/api/marketplace", get(marketplace::browse))
         .route("/api/marketplace/sections", get(marketplace::sections))
         .route(
