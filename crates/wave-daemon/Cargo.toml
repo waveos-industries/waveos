@@ -14,10 +14,10 @@ futures = "0.3"
 libc = "0.2"
 serde.workspace = true
 toml.workspace = true
+tower = { version = "0.5", features = ["util"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

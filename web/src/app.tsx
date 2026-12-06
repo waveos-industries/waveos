@@ -720,7 +720,15 @@ export function App() {
       )}
 
       {data && planning && <PlanDialog close={() => setPlanning(false)} />}
-      {projectsOpen && <ProjectsDialog onClose={() => setProjectsOpen(false)} />}
+      {projectsOpen && (
+        <ProjectsDialog
+          onClose={() => setProjectsOpen(false)}
+          onActivated={() => {
+            setLayout({ tabs: [firstTab], active: 'home', split: false });
+            setProjectsOpen(false);
+          }}
+        />
+      )}
       <ToastHost />
     </div>
   );
@@ -733,10 +741,24 @@ interface RegisteredProject {
   exists: boolean;
 }
 
-function ProjectsDialog({ onClose }: { onClose: () => void }) {
+function ProjectsDialog({ onClose, onActivated }: { onClose: () => void; onActivated: () => void }) {
   const [refresh, setRefresh] = useState(0);
+  const [activating, setActivating] = useState<string | null>(null);
   const { data, error } = useResource<{ projects: RegisteredProject[]; active_path: string }>(`projects?r=${refresh}`);
   const projects = data?.projects ?? [];
+
+  async function activate(project: RegisteredProject) {
+    setActivating(project.id);
+    try {
+      await api(`projects/${encodeURIComponent(project.id)}/activate`, 'POST');
+      toast(`Projeto ativo: ${project.name}`, 'success');
+      onActivated();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setActivating(null);
+    }
+  }
 
   async function remove(project: RegisteredProject) {
     try {
@@ -775,11 +797,22 @@ function ProjectsDialog({ onClose }: { onClose: () => void }) {
                     </span>
                   ) : (
                     <div className="inline-actions">
-                      {!project.exists && <span className="muted">Ausente</span>}
+                      {project.exists ? (
+                        <Button
+                          tone="primary"
+                          disabled={activating === project.id}
+                          onClick={() => void activate(project)}
+                        >
+                          {activating === project.id ? 'Abrindo…' : 'Abrir'}
+                        </Button>
+                      ) : (
+                        <span className="muted">Ausente</span>
+                      )}
                       <Button
                         tone="danger quiet"
                         icon={Trash2}
                         title="Remover do registro"
+                        disabled={activating !== null}
                         onClick={() => void remove(project)}
                       />
                     </div>

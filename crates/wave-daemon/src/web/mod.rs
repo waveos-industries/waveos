@@ -36,6 +36,116 @@ use wave_core::automations::MAX_EVENT_BYTES;
 use wave_core::redaction::Redactor;
 use wave_core::{ErrorKind, config::Config, engine::Engine, store::Store};
 
+pub(super) struct ProjectHost {
+    router: std::sync::RwLock<Router>,
+    active: std::sync::RwLock<Shared>,
+    session: Arc<Session>,
+    port: u16,
+    changes: Arc<watch::Sender<u64>>,
+    shutdown: Arc<watch::Sender<bool>>,
+}
+
+impl ProjectHost {
+    fn new(app: Shared) -> Arc<Self> {
+        let initial_router = routes(app.clone());
+        let host = Arc::new(Self {
+            router: std::sync::RwLock::new(initial_router),
+            active: std::sync::RwLock::new(app.clone()),
+            session: app.session.clone(),
+            port: app.port,
+            changes: app.changes.clone(),
+            shutdown: app.shutdown.clone(),
+        });
+        let _ = app.host.set(host.clone());
+        host
+    }
+
+    pub(super) fn current(&self) -> Shared {
+        match self.active.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn current_router(&self) -> Router {
+        match self.router.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn outer_router(self: &Arc<Self>) -> Router {
+        let host = self.clone();
+        Router::new().fallback(move |request: Request| {
+            let host = host.clone();
+            async move {
+                let router = host.current_router();
+                match tower::ServiceExt::oneshot(router, request).await {
+                    Ok(response) => response,
+                    Err(infallible) => match infallible {},
+                }
+            }
+        })
+    }
+
+    pub(super) async fn switch_to(self: &Arc<Self>, root: PathBuf) -> Result<()> {
+        let old = self.current();
+        if old.root == root {
+            return Ok(());
+        }
+        {
+            let runs = old.runs.lock().await;
+            if runs.values().any(|job| !job.is_finished()) {
+                return Err(conflict(
+                    "Aguarde ou interrompa as tarefas em execução antes de trocar de projeto",
+                ));
+            }
+        }
+        if old
+            .terminal_active
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(conflict(
+                "Interrompa o comando no terminal antes de trocar de projeto",
+            ));
+        }
+        let next = make_app_with(
+            root,
+            self.port,
+            self.session.clone(),
+            self.changes.clone(),
+            self.shutdown.clone(),
+        )
+        .await?;
+        let _ = next.host.set(self.clone());
+        Engine::new(
+            next.root.clone(),
+            Config::load(&next.root)?,
+            next.store.clone(),
+        )
+        .recover()
+        .await?;
+        let next_router = routes(next.clone());
+        {
+            let mut active = match self.active.write() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *active = next;
+        }
+        {
+            let mut router = match self.router.write() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *router = next_router;
+        }
+        old.stop_monitor();
+        notify(&self.changes);
+        Ok(())
+    }
+}
+
 pub(super) struct App {
     root: PathBuf,
     store: Store,
@@ -46,9 +156,11 @@ pub(super) struct App {
     capacity: Arc<Semaphore>,
     terminal_active: AtomicBool,
     terminal_cancel: Notify,
-    session: Session,
-    shutdown: watch::Sender<bool>,
+    session: Arc<Session>,
+    shutdown: Arc<watch::Sender<bool>>,
+    monitor_stop: watch::Sender<bool>,
     changes: Arc<watch::Sender<u64>>,
+    host: std::sync::OnceLock<Arc<ProjectHost>>,
 }
 
 pub(super) struct Session {
@@ -104,7 +216,19 @@ impl App {
 
     fn begin_shutdown(&self) {
         self.shutdown.send_replace(true);
+        self.monitor_stop.send_replace(true);
         self.terminal_cancel.notify_one();
+    }
+
+    fn stop_monitor(&self) {
+        self.monitor_stop.send_replace(true);
+    }
+
+    fn active_shared(self: &Shared) -> Shared {
+        match self.host.get() {
+            Some(host) => host.current(),
+            None => self.clone(),
+        }
     }
 
     pub(super) async fn stopped(&self) {
@@ -178,10 +302,23 @@ fn status_for(error: &anyhow::Error) -> StatusCode {
 }
 
 async fn make_app(root: PathBuf, port: u16, token: String) -> Result<Shared> {
-    let session = Session::new(token, port)?;
+    let session = Arc::new(Session::new(token, port)?);
+    let changes = Arc::new(watch::channel(0).0);
+    let shutdown = Arc::new(watch::channel(false).0);
+    make_app_with(root, port, session, changes, shutdown).await
+}
+
+async fn make_app_with(
+    root: PathBuf,
+    port: u16,
+    session: Arc<Session>,
+    changes: Arc<watch::Sender<u64>>,
+    shutdown: Arc<watch::Sender<bool>>,
+) -> Result<Shared> {
     let root = root.canonicalize()?;
     Config::load(&root)?;
     let secrets = wave_core::extensions::secrets::SecretStore::system(&root);
+    let (monitor_stop, monitor_rx) = watch::channel(false);
     let app = Arc::new(App {
         store: Store::open(&root).await?,
         secrets,
@@ -193,14 +330,16 @@ async fn make_app(root: PathBuf, port: u16, token: String) -> Result<Shared> {
         terminal_active: AtomicBool::new(false),
         terminal_cancel: Notify::new(),
         session,
-        shutdown: watch::channel(false).0,
-        changes: Arc::new(watch::channel(0).0),
+        shutdown,
+        monitor_stop,
+        changes,
+        host: std::sync::OnceLock::new(),
     });
     tokio::spawn(monitor_changes(
         app.store.clone(),
         app.root.clone(),
         app.changes.clone(),
-        app.shutdown.subscribe(),
+        monitor_rx,
     ));
     Ok(app)
 }
@@ -285,7 +424,8 @@ async fn monitor_changes(
 }
 
 pub async fn application(root: PathBuf, port: u16, token: String) -> Result<Router> {
-    Ok(routes(make_app(root, port, token).await?))
+    let host = ProjectHost::new(make_app(root, port, token).await?);
+    Ok(host.outer_router())
 }
 
 fn routes(app: Shared) -> Router {
@@ -380,6 +520,7 @@ fn routes(app: Shared) -> Router {
         )
         .route("/api/profiles", get(profiles::list).post(profiles::create))
         .route("/api/projects", get(projects::list).post(projects::import))
+        .route("/api/projects/{id}/activate", post(projects::activate))
         .route(
             "/api/projects/{id}",
             axum::routing::delete(projects::remove),
@@ -690,7 +831,8 @@ impl EventFeed {
                 return None;
             }
             self.changes.borrow_and_update();
-            match snapshot_value(&self.app).await {
+            let current = self.app.active_shared();
+            match snapshot_value(&current).await {
                 Ok(value) => {
                     let data = value.to_string();
                     if self.last.as_deref() == Some(data.as_str()) {
@@ -701,7 +843,7 @@ impl EventFeed {
                 }
                 Err(error) => {
                     self.last = None;
-                    let message = self.app.describe(&error).await;
+                    let message = current.describe(&error).await;
                     return Some((Event::default().event("problem").data(message), self));
                 }
             }
@@ -793,33 +935,36 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     } else {
         None
     };
+    let host = ProjectHost::new(app.clone());
     let scheduler = tokio::spawn(catalog::scheduler(app.clone()));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let stopped = Arc::new(Notify::new());
     let signal = stopped.clone();
-    let shutdown_app = app.clone();
+    let shutdown_host = host.clone();
     let watcher = tokio::spawn(async move {
         tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate.recv()=>{}}
-        shutdown_app.begin_shutdown();
-        for (_, job) in shutdown_app.runs.lock().await.drain() {
+        let current = shutdown_host.current();
+        current.begin_shutdown();
+        for (_, job) in current.runs.lock().await.drain() {
             job.abort();
             let _ = job.await;
         }
         signal.notify_one();
     });
-    let result = axum::serve(listener, routes(app.clone()))
+    let result = axum::serve(listener, host.outer_router())
         .with_graceful_shutdown(async move { stopped.notified().await })
         .await;
     scheduler.abort();
     watcher.abort();
+    let final_app = host.current();
     Engine::new(
-        app.root.clone(),
-        Config::load(&app.root)?,
-        app.store.clone(),
+        final_app.root.clone(),
+        Config::load(&final_app.root)?,
+        final_app.store.clone(),
     )
     .recover()
     .await?;
-    wave_core::project::export_tasks(&app.root, &app.store).await?;
+    wave_core::project::export_tasks(&final_app.root, &final_app.store).await?;
     result?;
     Ok(())
 }
