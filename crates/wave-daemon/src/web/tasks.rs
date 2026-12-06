@@ -79,12 +79,40 @@ async fn dependencies(app: &Shared, task: &Task) -> Result<()> {
     Ok(())
 }
 
+fn project_prefix(root: &std::path::Path) -> String {
+    let raw = root.file_name().and_then(|s| s.to_str()).unwrap_or("TASK");
+    let letters: String = raw
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .take(4)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.len() >= 2 {
+        letters
+    } else {
+        "TASK".to_owned()
+    }
+}
+
+async fn next_task_id(root: &std::path::Path, store: &Store) -> Result<String> {
+    let prefix = project_prefix(root);
+    let prefix_dash = format!("{prefix}-");
+    let existing = store.list().await?;
+    let max_num = existing
+        .iter()
+        .filter_map(|task| task.id.strip_prefix(&prefix_dash))
+        .filter_map(|suffix| suffix.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    Ok(format!("{prefix}-{}", max_num + 1))
+}
+
 pub(super) async fn create(
     State(app): State<Shared>,
     Json(input): Json<Input>,
 ) -> ApiResult<(StatusCode, Json<Task>)> {
     let config = Config::load(&app.root)?;
-    let id = format!("TASK-{}", catalog::now_nanos());
+    let id = next_task_id(&app.root, &app.store).await?;
     let mut task = Task::new(
         id,
         String::new(),

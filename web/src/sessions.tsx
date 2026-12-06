@@ -88,10 +88,63 @@ export function Sessions({
   const [isList, setList] = useState(list);
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [showArchived, setShowArchived] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'attention' | 'active' | 'blocked' | 'done'>('all');
 
-  const tasks = filtered(data.tasks, search).filter(
+  const doneIds = new Set(data.tasks.filter(t => t.state === 'Done').map(t => t.id));
+  const pendingDeps = (task: Task) => task.dependencies.filter(dep => !doneIds.has(dep)).length;
+
+  const baseTasks = filtered(data.tasks, search).filter(
     task => (showArchived || !task.archived) && (!onlyOpen || task.state !== 'Canceled'),
   );
+
+  const tasks = isList
+    ? baseTasks.filter(task => {
+        if (statusFilter === 'attention') return task.state === 'NeedsYou';
+        if (statusFilter === 'active') return activeStates.includes(task.state);
+        if (statusFilter === 'blocked') return task.state === 'Planned' && pendingDeps(task) > 0;
+        if (statusFilter === 'done') return task.state === 'Done';
+        return true;
+      })
+    : baseTasks;
+
+  const listGroups = [
+    {
+      id: 'attention',
+      title: 'Precisa de você',
+      tone: 'attn',
+      items: tasks.filter(t => t.state === 'NeedsYou'),
+    },
+    {
+      id: 'active',
+      title: 'Em execução',
+      tone: 'brand',
+      items: tasks.filter(t => activeStates.includes(t.state)),
+    },
+    {
+      id: 'blocked',
+      title: 'Bloqueadas por dependência',
+      tone: 'attn',
+      items: tasks.filter(t => t.state === 'Planned' && pendingDeps(t) > 0),
+    },
+    {
+      id: 'planned',
+      title: 'Planejadas',
+      tone: 'neutral',
+      items: tasks.filter(t => t.state === 'Planned' && pendingDeps(t) === 0),
+    },
+    {
+      id: 'done',
+      title: 'Concluídas',
+      tone: 'success',
+      items: tasks.filter(t => t.state === 'Done'),
+    },
+    {
+      id: 'canceled',
+      title: 'Canceladas',
+      tone: 'neutral',
+      items: tasks.filter(t => t.state === 'Canceled'),
+    },
+  ].filter(group => group.items.length > 0);
 
   return (
     <section className="sessions-page">
@@ -133,12 +186,58 @@ export function Sessions({
 
       {isList ? (
         <div className="page-content">
-          <div className="section-title">
-            <h2>Tarefas</h2>
-            <span>{tasks.length}</span>
+          <div className="task-filter-bar" role="tablist" aria-label="Filtrar por estado">
+            {(
+              [
+                ['all', `Todas (${baseTasks.length})`],
+                ['attention', `Precisa de você (${baseTasks.filter(t => t.state === 'NeedsYou').length})`],
+                ['active', `Em execução (${baseTasks.filter(t => activeStates.includes(t.state)).length})`],
+                [
+                  'blocked',
+                  `Bloqueadas (${baseTasks.filter(t => t.state === 'Planned' && pendingDeps(t) > 0).length})`,
+                ],
+                ['done', `Concluídas (${baseTasks.filter(t => t.state === 'Done').length})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === key}
+                className={`filter-pill ${statusFilter === key ? 'active' : ''}`}
+                onClick={() => setStatusFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          {tasks.length ? (
-            tasks.map(task => <TaskRow key={task.id} task={task} onOpen={() => open(task)} />)
+          {listGroups.length ? (
+            <div className="task-groups">
+              {listGroups.map(group => (
+                <section className="panel task-group" key={group.id}>
+                  <div className="section-title">
+                    <h2>
+                      <span className={`group-dot ${group.tone}`} />
+                      {group.title}
+                    </h2>
+                    <span>{group.items.length}</span>
+                  </div>
+                  {group.items.map(task => {
+                    const waiting = pendingDeps(task);
+                    return (
+                      <div className="task-list-item" key={task.id}>
+                        <TaskRow task={task} onOpen={() => open(task)} />
+                        {waiting > 0 && task.state === 'Planned' && (
+                          <span className="dep-pill">
+                            Aguardando {waiting} {waiting === 1 ? 'tarefa' : 'tarefas'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </section>
+              ))}
+            </div>
           ) : (
             <Empty
               icon={MessageSquare}
