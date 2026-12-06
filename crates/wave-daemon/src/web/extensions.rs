@@ -466,3 +466,12 @@ pub(super) async fn remove(
         json!({"ok": true, "removed_package": removed_package}),
     ))
 }
+
+pub(super) async fn runtime_mcp(State(app): State<Shared>) -> ApiResult<Json<Value>> {
+    let root = app.root.clone();
+    let servers =
+        tokio::task::spawn_blocking(move || wave_core::extensions::runtime_mcp::discover(&root))
+            .await
+            .map_err(|error| anyhow::anyhow!("Falha ao ler inventário MCP: {error}"))?;
+    Ok(Json(json!({ "servers": servers })))
+}

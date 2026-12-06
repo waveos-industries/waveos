@@ -8,6 +8,7 @@ mod loops;
 mod marketplace;
 mod observe;
 mod profiles;
+mod projects;
 mod tasks;
 mod terminal;
 
@@ -327,6 +328,12 @@ fn routes(app: Shared) -> Router {
         .route("/api/tasks/{id}/restore", post(tasks::restore))
         .route("/api/tasks/{id}/approve", post(tasks::approve))
         .route("/api/tasks/{id}/cancel", post(tasks::cancel))
+        .route("/api/tasks/{id}/message", post(tasks::message))
+        .route("/api/worktrees/{id}/commit", post(files::commit_worktree))
+        .route(
+            "/api/worktrees/{id}",
+            axum::routing::delete(files::remove_worktree),
+        )
         .route("/api/config", put(catalog::config))
         .route(
             "/api/agents/{id}",
@@ -372,6 +379,11 @@ fn routes(app: Shared) -> Router {
             get(connections::inspect).delete(connections::disconnect),
         )
         .route("/api/profiles", get(profiles::list).post(profiles::create))
+        .route("/api/projects", get(projects::list).post(projects::import))
+        .route(
+            "/api/projects/{id}",
+            axum::routing::delete(projects::remove),
+        )
         .route(
             "/api/profiles/{id}",
             put(profiles::rename).delete(profiles::remove),
@@ -416,6 +428,7 @@ fn routes(app: Shared) -> Router {
             axum::routing::delete(extensions::oauth_disconnect),
         )
         .route("/api/oauth/callback", get(extensions::oauth_callback))
+        .route("/api/mcp/runtime", get(extensions::runtime_mcp))
         .route("/api/marketplace", get(marketplace::browse))
         .route("/api/marketplace/sections", get(marketplace::sections))
         .route(

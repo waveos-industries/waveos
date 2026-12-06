@@ -13,10 +13,10 @@ import {
   Play,
   Plus,
   Search,
+  Send,
   ShieldCheck,
   Square,
   Trash2,
-  User,
   Wrench,
   X,
 } from 'lucide-react';
@@ -287,12 +287,14 @@ export function SessionDetail({
   openFiles: (task: Task) => void;
   followup: (task: Task) => void;
 }) {
-  const { data: detail, error } = useResource<Detail>(`tasks/${encodeURIComponent(id)}`, 1100);
+  const { data: detail, error } = useResource<Detail>(`tasks/${encodeURIComponent(id)}`, 1500);
   const [tab, setTab] = useState<'conversation' | 'evidence' | 'context'>('conversation');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [approve, setApprove] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
 
   if (!detail) return error ? <ErrorBox message={error} /> : <Loading />;
   const task = data.tasks.find(item => item.id === id) ?? detail.task;
@@ -322,6 +324,24 @@ export function SessionDetail({
       const message = err instanceof Error ? err.message : String(err);
       setActionError(message);
       toast(message, 'error');
+    }
+  }
+
+  async function sendMessage() {
+    const text = draft.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setActionError(null);
+    try {
+      await api(`tasks/${id}/message`, 'POST', { text, run: true });
+      setDraft('');
+      toast('Instrução enviada ao agente', 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setSending(false);
     }
   }
 
@@ -383,9 +403,17 @@ export function SessionDetail({
               </article>
 
               {events
-                .filter(event => ['agent_summary', 'agent_chunk', 'tool_activity'].includes(event.kind))
+                .filter(event => ['user_message', 'agent_summary', 'agent_chunk', 'tool_activity'].includes(event.kind))
                 .map(event =>
-                  event.kind === 'tool_activity' ? (
+                  event.kind === 'user_message' ? (
+                    <article className="message message-user" key={event.seq}>
+                      <div className="user-bubble">
+                        <Markdown
+                          content={typeof event.payload === 'string' ? event.payload : JSON.stringify(event.payload)}
+                        />
+                      </div>
+                    </article>
+                  ) : event.kind === 'tool_activity' ? (
                     <ToolCallCard key={event.seq} payload={event.payload} createdAt={event.created_at} />
                   ) : (
                     <article className={`message ${event.kind === 'agent_chunk' ? 'chunk' : ''}`} key={event.seq}>
@@ -481,17 +509,51 @@ export function SessionDetail({
           </div>
         )}
 
-        <div className="session-bottom">
-          <span>
-            <ShieldCheck size={13} />
-            {data.config.policy.strict_budget ? 'Orçamento estrito' : 'ACP com orçamento consultivo'}
-          </span>
-          {task.state === 'Done' && (
-            <Button icon={Plus} onClick={() => followup(task)}>
-              Nova tarefa a partir desta
-            </Button>
-          )}
-        </div>
+        {tab === 'conversation' && task.state !== 'Canceled' && (
+          <div className="session-composer-wrap">
+            <div className="session-composer">
+              <textarea
+                rows={2}
+                aria-label="Enviar instrução para o agente"
+                placeholder={
+                  activeStates.includes(task.state)
+                    ? 'Agente em execução… aguarde ou clique em Parar para enviar outra instrução.'
+                    : 'Envie uma nova instrução ou ajuste para continuar nesta sessão… (⌘↵ para enviar)'
+                }
+                disabled={sending || activeStates.includes(task.state)}
+                value={draft}
+                onChange={event => setDraft(event.target.value)}
+                onKeyDown={event => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                    event.preventDefault();
+                    void sendMessage();
+                  }
+                }}
+              />
+              <div className="session-composer-bar">
+                <span className="muted">
+                  <ShieldCheck size={13} />
+                  {data.config.policy.strict_budget ? 'Orçamento estrito' : 'ACP consultivo'}
+                </span>
+                <div className="inline-actions">
+                  {task.state === 'Done' && (
+                    <Button icon={Plus} tone="quiet" onClick={() => followup(task)}>
+                      Nova tarefa
+                    </Button>
+                  )}
+                  <Button
+                    icon={Send}
+                    tone="primary"
+                    disabled={sending || activeStates.includes(task.state) || !draft.trim()}
+                    onClick={() => void sendMessage()}
+                  >
+                    {sending ? 'Enviando…' : 'Enviar'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       <aside className="inspector">

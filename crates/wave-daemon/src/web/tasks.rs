@@ -318,3 +318,50 @@ async fn archive(app: &Shared, id: &str, archived: bool) -> Result<()> {
     wave_core::project::export_tasks(&app.root, &app.store).await?;
     Ok(())
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MessageInput {
+    text: String,
+    run: Option<bool>,
+}
+
+pub(super) async fn message(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Json(input): Json<MessageInput>,
+) -> ApiResult<Json<Task>> {
+    validate_id(&id)?;
+    let text = input.text.trim();
+    if text.is_empty() {
+        return Err(anyhow::anyhow!("Digite uma mensagem antes de enviar").into());
+    }
+    let task = {
+        let _lock = Lock::acquire(&app.root.join(format!(".waveos/locks/task-{id}.lock")))?;
+        let mut task = app.store.get(&id).await?;
+        if task.state.active() {
+            return Err(conflict(
+                "Aguarde a execução atual terminar ou interrompa antes de enviar uma nova instrução",
+            )
+            .into());
+        }
+        if task.state == TaskState::Canceled {
+            return Err(
+                conflict("Não é possível enviar mensagens para uma tarefa cancelada").into(),
+            );
+        }
+        task.prompt = format!("{}\n\n---\nFollow-up:\n{}", task.prompt.trim_end(), text);
+        task.state = TaskState::Planned;
+        task.reason = None;
+        task.permission_pending = None;
+        app.store.save(&task).await?;
+        app.store.record(&id, "user_message", &text).await?;
+        wave_core::project::export_tasks(&app.root, &app.store).await?;
+        task
+    };
+    app.notify_change();
+    if input.run.unwrap_or(true) {
+        spawn(&app, &id).await?;
+    }
+    Ok(Json(task))
+}

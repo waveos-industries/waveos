@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Bot,
+  ChevronDown,
   CircleDollarSign,
   FolderGit2,
+  FolderPlus,
   GitBranch,
   Home,
   ListTodo,
@@ -20,12 +22,13 @@ import {
   Sun,
   Terminal as TerminalIcon,
   Timer,
+  Trash2,
   Waves,
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { api, useSnapshot } from './api';
-import { Dialog, Empty, ErrorBox, IconButton, Loading, ToastHost } from './components';
+import { api, useResource, useSnapshot } from './api';
+import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, Loading, ToastHost, toast } from './components';
 import { Dashboard } from './dashboard';
 import { Sessions, SessionDetail } from './sessions';
 import { TaskForm } from './task-form';
@@ -111,6 +114,7 @@ export function App() {
   const [seed, setSeed] = useState<Task | null>(null);
   const [editing, setEditing] = useState<Task | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
   const [theme, setTheme] = useState(() => (localStorage.getItem('waveos.theme') === 'light' ? 'light' : 'dark'));
   const [accent, setAccent] = useState<'orange' | 'emerald' | 'teal'>(() => {
@@ -349,11 +353,17 @@ export function App() {
           </strong>
         </button>
         <span className="menubar-divider" />
-        <span className="project-chip">
+        <button
+          type="button"
+          className="project-chip project-chip-button"
+          onClick={() => setProjectsOpen(true)}
+          title="Gerenciar e importar projetos"
+        >
           <FolderGit2 size={14} />
           <span>{data?.project.name ?? 'Projeto local'}</span>
           <span className="local-label">Local</span>
-        </span>
+          <ChevronDown size={13} />
+        </button>
         {data && data.profiles.length > 0 && (
           <select
             className="project-chip"
@@ -710,7 +720,97 @@ export function App() {
       )}
 
       {data && planning && <PlanDialog close={() => setPlanning(false)} />}
+      {projectsOpen && <ProjectsDialog onClose={() => setProjectsOpen(false)} />}
       <ToastHost />
     </div>
+  );
+}
+
+interface RegisteredProject {
+  id: string;
+  name: string;
+  path: string;
+  exists: boolean;
+}
+
+function ProjectsDialog({ onClose }: { onClose: () => void }) {
+  const [refresh, setRefresh] = useState(0);
+  const { data, error } = useResource<{ projects: RegisteredProject[]; active_path: string }>(`projects?r=${refresh}`);
+  const projects = data?.projects ?? [];
+
+  async function remove(project: RegisteredProject) {
+    try {
+      await api(`projects/${encodeURIComponent(project.id)}`, 'DELETE');
+      setRefresh(n => n + 1);
+      toast(`Projeto "${project.name}" removido do registro`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  }
+
+  return (
+    <Dialog title="Projetos" onClose={onClose} wide>
+      <div className="padded-panel">
+        <p className="panel-lead">
+          Gerencie repositórios Git registrados em <code className="md-inline-code">~/.waveos/projects.json</code> ou
+          importe um novo projeto local.
+        </p>
+        <ErrorBox message={error} />
+        {!data && !error ? (
+          <Loading />
+        ) : (
+          <div className="instance-list">
+            {projects.map(project => {
+              const isActive = project.path === data?.active_path;
+              return (
+                <div className="instance-row" key={project.id}>
+                  <div className="grow">
+                    <strong>{project.name}</strong>
+                    <p className="instance-meta mono break">{project.path}</p>
+                  </div>
+                  {isActive ? (
+                    <span className="connection-pill configured">
+                      <i />
+                      Ativo
+                    </span>
+                  ) : (
+                    <div className="inline-actions">
+                      {!project.exists && <span className="muted">Ausente</span>}
+                      <Button
+                        tone="danger quiet"
+                        icon={Trash2}
+                        title="Remover do registro"
+                        onClick={() => void remove(project)}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      <AsyncForm
+        label="Importar projeto"
+        icon={FolderPlus}
+        submit={async form => {
+          const path = String(form.get('path') ?? '');
+          const name = String(form.get('name') ?? '');
+          const created = await api<RegisteredProject>('projects', 'POST', {
+            path,
+            name: name.trim() ? name.trim() : null,
+          });
+          setRefresh(n => n + 1);
+          toast(`Projeto "${created.name}" importado e inicializado`, 'success');
+        }}
+      >
+        <Field label="Caminho do repositório Git" hint="Ex.: ~/www/meu-projeto (deve conter .git).">
+          <input name="path" required className="mono" placeholder="/Users/voce/www/meu-projeto" />
+        </Field>
+        <Field label="Nome (opcional)" hint="Se vazio, usa o nome da pasta.">
+          <input name="name" placeholder="Meu projeto" />
+        </Field>
+      </AsyncForm>
+    </Dialog>
   );
 }

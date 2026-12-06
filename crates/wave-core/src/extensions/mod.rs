@@ -8,6 +8,7 @@ pub mod registry;
 pub mod resolve;
 pub mod resources;
 pub mod runtime;
+pub mod runtime_mcp;
 pub mod secrets;
 pub mod trust;
 pub mod wave_format;

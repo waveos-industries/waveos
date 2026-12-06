@@ -9,15 +9,17 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  GitCommitHorizontal,
   GitCompareArrows,
   Save,
   Search,
   Square,
   Terminal as TerminalIcon,
+  Trash2,
   X,
 } from 'lucide-react';
 import { api, useResource } from './api';
-import { Button, Empty, ErrorBox, Loading, PageHead, toast } from './components';
+import { AsyncForm, Button, ConfirmDialog, Dialog, Empty, ErrorBox, Field, Loading, PageHead, toast } from './components';
 import { highlightLine } from './highlight';
 import { activeStates } from './model';
 import type { Snapshot, Task } from './types';
@@ -142,7 +144,10 @@ export function Worktrees({
   openFiles: (task?: Task) => void;
   open: (task: Task) => void;
 }) {
+  const [committing, setCommitting] = useState<Task | null>(null);
+  const [removing, setRemoving] = useState<Task | null>(null);
   const worktrees = data.tasks.filter(task => task.workspace && task.mode === 'worktree');
+
   return (
     <div className="page-content">
       <PageHead title="Workspaces" eyebrow="Isolamento de trabalho" />
@@ -169,21 +174,39 @@ export function Worktrees({
       </div>
       {worktrees.length ? (
         <div className="workspace-grid">
-          {worktrees.map(task => (
-            <section className="panel workspace-card" key={task.id}>
-              <span className="workspace-icon">
-                <GitBranch size={22} />
-              </span>
-              <div className="grow">
-                <button className="text-link" onClick={() => open(task)}>
-                  {task.title}
-                </button>
-                <p className="mono muted break">{task.workspace}</p>
-                <small>{activeStates.includes(task.state) ? 'Em uso' : 'Preservada para revisão'}</small>
-              </div>
-              <Button icon={GitCompareArrows} title="Ver arquivos e alterações" onClick={() => openFiles(task)} />
-            </section>
-          ))}
+          {worktrees.map(task => {
+            const busy = activeStates.includes(task.state);
+            return (
+              <section className="panel workspace-card" key={task.id}>
+                <span className="workspace-icon">
+                  <GitBranch size={22} />
+                </span>
+                <div className="grow">
+                  <button className="text-link" onClick={() => open(task)}>
+                    {task.title}
+                  </button>
+                  <p className="mono muted break">{task.workspace}</p>
+                  <small>{busy ? 'Em uso' : 'Preservada para revisão'}</small>
+                </div>
+                <div className="inline-actions">
+                  <Button icon={GitCompareArrows} title="Ver arquivos e alterações" onClick={() => openFiles(task)} />
+                  <Button
+                    icon={GitCommitHorizontal}
+                    title="Fazer commit na branch da worktree"
+                    disabled={busy}
+                    onClick={() => setCommitting(task)}
+                  />
+                  <Button
+                    tone="danger quiet"
+                    icon={Trash2}
+                    title="Remover worktree"
+                    disabled={busy}
+                    onClick={() => setRemoving(task)}
+                  />
+                </div>
+              </section>
+            );
+          })}
         </div>
       ) : (
         <Empty icon={GitBranch} title="Cada tarefa pode ter seu próprio espaço">
@@ -200,6 +223,44 @@ export function Worktrees({
           </p>
         </div>
       </section>
+
+      {committing && (
+        <Dialog title={`Commit · ${committing.title}`} onClose={() => setCommitting(null)}>
+          <AsyncForm
+            label="Fazer commit"
+            icon={GitCommitHorizontal}
+            submit={async form => {
+              const res = await api<{ commit: string }>(`worktrees/${encodeURIComponent(committing.id)}/commit`, 'POST', {
+                message: String(form.get('message') ?? ''),
+              });
+              setCommitting(null);
+              toast(`Commit ${res.commit} criado na branch waveos/${committing.id}`, 'success');
+            }}
+          >
+            <Field label="Mensagem do commit" hint={`Será gravado na branch waveos/${committing.id}.`}>
+              <input name="message" required autoFocus defaultValue={`feat: ${committing.title}`} />
+            </Field>
+          </AsyncForm>
+        </Dialog>
+      )}
+
+      {removing && (
+        <ConfirmDialog
+          title="Remover worktree"
+          message={`Remover a worktree da tarefa "${removing.title}"? Alterações não commitadas nessa pasta serão descartadas.`}
+          confirmLabel="Remover worktree"
+          tone="danger"
+          onConfirm={async () => {
+            try {
+              await api(`worktrees/${encodeURIComponent(removing.id)}`, 'DELETE');
+              toast('Worktree removida', 'success');
+            } catch (err) {
+              toast(err instanceof Error ? err.message : String(err), 'error');
+            }
+          }}
+          onClose={() => setRemoving(null)}
+        />
+      )}
     </div>
   );
 }

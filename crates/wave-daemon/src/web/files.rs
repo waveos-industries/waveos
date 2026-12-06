@@ -202,3 +202,48 @@ pub(super) async fn diff(
         json!({"diff":redactor.redact(&output.output),"truncated":output.truncated,"exit_code":output.exit_code}),
     ))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CommitInput {
+    message: String,
+}
+
+pub(super) async fn commit_worktree(
+    State(app): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(input): Json<CommitInput>,
+) -> ApiResult<Json<Value>> {
+    wave_core::store::validate_id(&id)?;
+    let task = app.store.get(&id).await?;
+    if task.state.active() {
+        return Err(conflict("Aguarde a tarefa terminar antes de fazer commit na worktree").into());
+    }
+    let sha =
+        wave_core::workspace::Workspace::commit_worktree(&app.root, &id, &input.message).await?;
+    app.store
+        .record(
+            &id,
+            "worktree_committed",
+            &json!({ "commit": sha, "message": input.message.trim() }),
+        )
+        .await?;
+    app.notify_change();
+    Ok(Json(json!({ "commit": sha })))
+}
+
+pub(super) async fn remove_worktree(
+    State(app): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> ApiResult<Json<Value>> {
+    wave_core::store::validate_id(&id)?;
+    let mut task = app.store.get(&id).await?;
+    if task.state.active() {
+        return Err(conflict("Não é possível remover a worktree de uma tarefa em execução").into());
+    }
+    wave_core::workspace::Workspace::remove_worktree(&app.root, &id).await?;
+    task.workspace = None;
+    app.store.save(&task).await?;
+    app.notify_change();
+    Ok(Json(json!({ "removed": true })))
+}

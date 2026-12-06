@@ -150,6 +150,70 @@ impl Workspace {
         git(&self.path,&["merge-base","--is-ancestor",revision.trim(),"HEAD"]).await.map_err(|_|Error::Invalid("Dependency commit is not integrated into this workspace; integrate it before continuing".into()))?;
         Ok(())
     }
+
+    pub async fn commit_worktree(root: &Path, id: &str, message: &str) -> Result<String> {
+        validate_id(id)?;
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(Error::Invalid("Informe a mensagem do commit".into()));
+        }
+        let root = root.canonicalize()?;
+        let _lock = Lock::acquire(
+            &root
+                .join(".waveos/locks")
+                .join(format!("worktree-{id}.lock")),
+        )?;
+        let path = root.join(".waveos/worktrees").join(id);
+        if !path.exists() {
+            return Err(Error::NotFound("Worktree não encontrada".into()));
+        }
+        let branch = git(&path, &["branch", "--show-current"]).await?;
+        if branch.trim() != format!("waveos/{id}") {
+            return Err(Error::Invalid(
+                "A worktree não pertence à branch esperada da tarefa".into(),
+            ));
+        }
+        let dirty = git(
+            &path,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                ".",
+                ":(exclude).waveos",
+            ],
+        )
+        .await?;
+        if dirty.trim().is_empty() {
+            return Err(Error::Invalid(
+                "Nenhuma alteração pendente na worktree para commitar".into(),
+            ));
+        }
+        git(&path, &["add", "-A", "--", ".", ":(exclude).waveos"]).await?;
+        git(&path, &["commit", "-m", message]).await?;
+        let sha = git(&path, &["rev-parse", "--short", "HEAD"]).await?;
+        Ok(sha.trim().to_owned())
+    }
+
+    pub async fn remove_worktree(root: &Path, id: &str) -> Result<()> {
+        validate_id(id)?;
+        let root = root.canonicalize()?;
+        let _lock = Lock::acquire(
+            &root
+                .join(".waveos/locks")
+                .join(format!("worktree-{id}.lock")),
+        )?;
+        let path = root.join(".waveos/worktrees").join(id);
+        if path.exists() {
+            let path_text = path
+                .to_str()
+                .ok_or_else(|| Error::Invalid("Non-UTF8 workspace path".into()))?;
+            git(&root, &["worktree", "remove", "--force", path_text]).await?;
+        }
+        let _ = git(&root, &["worktree", "prune"]).await;
+        Ok(())
+    }
 }
 
 fn hash_files(root: &Path, listing: &str) -> Result<String> {
