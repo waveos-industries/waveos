@@ -220,7 +220,7 @@ fn tool_text(value: Value) -> Value {
 async fn dispatch(
     method: &str,
     params: &Value,
-    root: &PathBuf,
+    root: &std::path::Path,
     store: &Store,
     active_task_id: &str,
 ) -> std::result::Result<Value, (i64, String)> {
@@ -249,7 +249,7 @@ async fn dispatch(
 async fn call_tool(
     name: &str,
     args: &Value,
-    root: &PathBuf,
+    root: &std::path::Path,
     store: &Store,
     active_task_id: &str,
 ) -> std::result::Result<Value, (i64, String)> {
