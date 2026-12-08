@@ -319,7 +319,9 @@ for line in sys.stdin:
  elif m=='session/new':
   open({seen:?},'a').write(','.join(s['name'] for s in r['params']['mcpServers'])+';')
   v={{'sessionId':'s1'}}
- elif m=='session/prompt':v={{'stopReason':'end_turn'}}
+ elif m=='session/prompt':
+  import time;open('result.txt','w').write(str(time.time_ns()))
+  v={{'stopReason':'end_turn'}}
  else:v={{}}
  if 'id' in r:print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':v}}),flush=True)
 "
@@ -345,7 +347,10 @@ for line in sys.stdin:
         engine.run(task_id).await.unwrap();
         assert_eq!(store.get(task_id).await.unwrap().state, State::Done);
     }
-    assert_eq!(std::fs::read_to_string(&seen).unwrap(), ";tracker-api;");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "waveos;tracker-api,waveos;"
+    );
     service.disconnect("default", "work").await.unwrap();
     let mut task = Task::new("TASK-3".into(), "implement".into(), 1000, 1000);
     task.verify = vec!["true".into()];
@@ -355,5 +360,8 @@ for line in sys.stdin:
         engine.run("TASK-3").await.is_err()
             || store.get("TASK-3").await.unwrap().state != State::Done
     );
-    assert_eq!(std::fs::read_to_string(&seen).unwrap(), ";tracker-api;");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "waveos;tracker-api,waveos;"
+    );
 }

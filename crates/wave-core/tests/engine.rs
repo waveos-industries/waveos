@@ -265,6 +265,7 @@ for line in sys.stdin:
  if m=='initialize':v={'protocolVersion':1}
  elif m=='session/new':v={'sessionId':'s1'}
  elif m=='session/prompt':
+  open('result.txt','w').write('done')
   for update in [{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':os.environ['WAVE_FIXTURE_AUTH']}},{'sessionUpdate':'tool_call','toolCallId':'t1','title':os.environ['WAVE_FIXTURE_AUTH'],'status':'completed'}]:
    print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':update}}),flush=True)
   v={'stopReason':'end_turn'}
@@ -372,6 +373,7 @@ for line in sys.stdin:
  if m=='initialize':v={'protocolVersion':1}
  elif m=='session/new':v={'sessionId':'s1'}
  elif m=='session/prompt':
+  open('result.txt','w').write('done')
   for n in range(600):
    print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'chunk-%04d;' % n}}}}),flush=True)
    if n == 300:

@@ -54,6 +54,7 @@ for line in sys.stdin:
  elif m=='session/new':v={{'sessionId':'provider-1'}}
  elif m=='session/prompt':
   print(json.dumps({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':'provider-1','update':{{'sessionUpdate':'agent_message_chunk','content':{{'type':'text','text':'working'}}}}}}}}),flush=True)
+  open('result.txt','w').write('done')
   {prompt_action}
   v={{'stopReason':'end_turn'}}
  else:v={{}}

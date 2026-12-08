@@ -209,7 +209,8 @@ for line in sys.stdin:
  r=json.loads(line);m=r.get('method')
  if m=='initialize':v={'protocolVersion':1}
  elif m=='session/new':v={'sessionId':'s1'}
- elif m=='session/prompt':time.sleep(2);v={'stopReason':'end_turn'}
+ elif m=='session/prompt':
+  open('result.txt','w').write('done');time.sleep(2);v={'stopReason':'end_turn'}
  else:v={}
  if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
 "#,
