@@ -9,7 +9,6 @@ pub use wave_acp::SteerOutcome;
 #[derive(Default)]
 struct Hub {
     channels: HashMap<String, (u64, mpsc::Sender<SteerCommand>)>,
-    queues: HashMap<String, Vec<String>>,
     next: u64,
 }
 
@@ -68,21 +67,6 @@ pub async fn send(task_id: &str, text: &str) -> Option<SteerOutcome> {
     outcome.await.ok()
 }
 
-pub fn enqueue(task_id: &str, text: &str) -> usize {
-    let mut hub = hub();
-    let queue = hub.queues.entry(task_id.to_owned()).or_default();
-    queue.push(text.to_owned());
-    queue.len()
-}
-
-pub fn take_queue(task_id: &str) -> Vec<String> {
-    hub().queues.remove(task_id).unwrap_or_default()
-}
-
-pub fn queued(task_id: &str) -> usize {
-    hub().queues.get(task_id).map_or(0, Vec::len)
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -90,6 +74,20 @@ pub fn queued(task_id: &str) -> usize {
 )]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_an_old_registration_keeps_the_new_channel() {
+        let (old, _old_receiver) = register("steer-replaced");
+        let (current, mut receiver) = register("steer-replaced");
+        drop(old);
+        let sender = tokio::spawn(async { send("steer-replaced", "hello").await });
+        let command = receiver.recv().await.unwrap();
+        assert_eq!(command.text, "hello");
+        command.reply.send(SteerOutcome::Pending).unwrap();
+        assert!(matches!(sender.await.unwrap(), Some(SteerOutcome::Pending)));
+        drop(current);
+        assert!(send("steer-replaced", "late").await.is_none());
+    }
 
     #[tokio::test]
     async fn steering_reaches_the_registered_turn_and_stops_after_it_ends() {
@@ -105,14 +103,5 @@ mod tests {
         ));
         drop(registration);
         assert!(send("steer-a", "late").await.is_none());
-    }
-
-    #[test]
-    fn queued_messages_are_taken_once_in_order() {
-        assert_eq!(enqueue("steer-b", "one"), 1);
-        assert_eq!(enqueue("steer-b", "two"), 2);
-        assert_eq!(queued("steer-b"), 2);
-        assert_eq!(take_queue("steer-b"), ["one", "two"]);
-        assert!(take_queue("steer-b").is_empty());
     }
 }

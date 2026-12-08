@@ -113,7 +113,7 @@ async fn a_message_to_an_active_task_without_a_steerable_turn_is_queued() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(wave_core::steer::queued("TASK-Q"), 1);
+    assert_eq!(store.queued_count("TASK-Q").await.unwrap(), 1);
     let events = store.events("TASK-Q").await.unwrap();
     let delivery = kinds(&events, "message_delivery");
     assert_eq!(delivery.len(), 1);
@@ -121,7 +121,51 @@ async fn a_message_to_an_active_task_without_a_steerable_turn_is_queued() {
     assert_eq!(delivery[0]["payload"]["position"], 1);
     assert!(kinds(&events, "user_message").is_empty());
     assert_eq!(store.get("TASK-Q").await.unwrap().state, State::InProgress);
-    assert_eq!(wave_core::steer::take_queue("TASK-Q"), ["later please"]);
+    assert_eq!(
+        store.take_queued_messages("TASK-Q").await.unwrap(),
+        ["later please"]
+    );
+}
+
+#[tokio::test]
+async fn failed_follow_up_export_preserves_the_queue_and_task() {
+    let (root, app, store) = app().await;
+    let original = task_in(&store, "TASK-E", State::Done).await;
+    store.enqueue_message("TASK-E", "first").await.unwrap();
+    std::fs::remove_dir_all(root.path().join(".waveos/tasks")).unwrap();
+    std::fs::write(root.path().join(".waveos/tasks"), "blocked").unwrap();
+    let (status, _) = post(
+        &app,
+        "/api/tasks/TASK-E/message",
+        serde_json::json!({"text":"second","run":false}),
+    )
+    .await;
+    assert!(!status.is_success());
+    assert_eq!(store.get("TASK-E").await.unwrap().prompt, original.prompt);
+    assert_eq!(store.get("TASK-E").await.unwrap().state, State::Done);
+    assert_eq!(
+        store.take_queued_messages("TASK-E").await.unwrap(),
+        ["first"]
+    );
+    assert!(kinds(&store.events("TASK-E").await.unwrap(), "user_message").is_empty());
+}
+
+#[tokio::test]
+async fn canceled_tasks_keep_their_queued_messages_when_a_follow_up_is_rejected() {
+    let (_root, app, store) = app().await;
+    task_in(&store, "TASK-C", State::Canceled).await;
+    store.enqueue_message("TASK-C", "first").await.unwrap();
+    let (status, _) = post(
+        &app,
+        "/api/tasks/TASK-C/message",
+        serde_json::json!({"text":"second","run":false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        store.take_queued_messages("TASK-C").await.unwrap(),
+        ["first"]
+    );
 }
 
 #[tokio::test]
@@ -137,7 +181,10 @@ async fn queue_mode_never_steers_even_when_a_turn_is_registered() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(receiver.try_recv().is_err());
-    assert_eq!(wave_core::steer::take_queue("TASK-M"), ["wait"]);
+    assert_eq!(
+        store.take_queued_messages("TASK-M").await.unwrap(),
+        ["wait"]
+    );
 }
 
 #[tokio::test]
@@ -162,7 +209,7 @@ async fn a_message_to_an_active_task_is_steered_into_the_running_turn() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(agent.await.unwrap(), "use the other file");
-    assert_eq!(wave_core::steer::queued("TASK-S"), 0);
+    assert_eq!(store.queued_count("TASK-S").await.unwrap(), 0);
     let events = store.events("TASK-S").await.unwrap();
     assert_eq!(
         kinds(&events, "user_message")[0]["payload"],
@@ -193,7 +240,10 @@ async fn a_message_the_agent_cannot_take_falls_back_to_the_queue() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(wave_core::steer::take_queue("TASK-U"), ["hello"]);
+    assert_eq!(
+        store.take_queued_messages("TASK-U").await.unwrap(),
+        ["hello"]
+    );
     let events = store.events("TASK-U").await.unwrap();
     assert_eq!(
         kinds(&events, "message_delivery")[0]["payload"]["mode"],
@@ -205,7 +255,7 @@ async fn a_message_the_agent_cannot_take_falls_back_to_the_queue() {
 async fn a_message_to_an_idle_task_becomes_a_follow_up_and_absorbs_the_queue() {
     let (_root, app, store) = app().await;
     task_in(&store, "TASK-F", State::Done).await;
-    wave_core::steer::enqueue("TASK-F", "first");
+    store.enqueue_message("TASK-F", "first").await.unwrap();
     let (status, task) = post(
         &app,
         "/api/tasks/TASK-F/message",
@@ -222,7 +272,7 @@ async fn a_message_to_an_idle_task_becomes_a_follow_up_and_absorbs_the_queue() {
             .prompt
             .ends_with("\n\n---\nFollow-up:\nfirst\n\nsecond")
     );
-    assert_eq!(wave_core::steer::queued("TASK-F"), 0);
+    assert_eq!(store.queued_count("TASK-F").await.unwrap(), 0);
     let events = store.events("TASK-F").await.unwrap();
     assert_eq!(
         kinds(&events, "user_message")[0]["payload"],
@@ -432,7 +482,7 @@ for line in sys.stdin:
     let (status, _) = post(&app, "/api/tasks/TASK-N/run", serde_json::json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let started = std::time::Instant::now();
-    while wave_core::steer::queued("TASK-N") == 0 {
+    while store.queued_count("TASK-N").await.unwrap() == 0 {
         let current = store.get("TASK-N").await.unwrap();
         if current.state.active() {
             let (status, _) = post(
@@ -471,6 +521,6 @@ for line in sys.stdin:
         .map(str::to_owned)
         .collect();
     assert_eq!(lines, ["first", "queued"]);
-    assert_eq!(wave_core::steer::queued("TASK-N"), 0);
+    assert_eq!(store.queued_count("TASK-N").await.unwrap(), 0);
     assert_eq!(store.get("TASK-N").await.unwrap().state, State::Done);
 }

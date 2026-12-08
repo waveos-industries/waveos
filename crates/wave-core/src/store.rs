@@ -36,6 +36,49 @@ pub struct ChangeProbe {
     connection: SqliteConnection,
 }
 
+pub struct QueuedMessages {
+    tx: Transaction<'static, Sqlite>,
+    task: Task,
+    messages: Vec<String>,
+    store: Store,
+}
+
+impl QueuedMessages {
+    pub fn task(&self) -> &Task {
+        &self.task
+    }
+
+    pub fn messages(&self) -> &[String] {
+        &self.messages
+    }
+
+    pub async fn commit(mut self, task: &Task, text: &str) -> Result<()> {
+        if task.id != self.task.id {
+            return Err(Error::Invalid(
+                "Queued messages belong to another task".into(),
+            ));
+        }
+        sqlx::query("UPDATE tasks SET payload = ? WHERE id = ?")
+            .bind(serde_json::to_string(task)?)
+            .bind(&task.id)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query(INSERT_EVENT)
+            .bind(&task.id)
+            .bind("user_message")
+            .bind(serde_json::to_string(text)?)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query("DELETE FROM queued_messages WHERE task_id = ?")
+            .bind(&task.id)
+            .execute(&mut *self.tx)
+            .await?;
+        self.tx.commit().await?;
+        self.store.touch();
+        Ok(())
+    }
+}
+
 impl ChangeProbe {
     pub async fn version(&mut self) -> Result<i64> {
         Ok(sqlx::query_scalar("PRAGMA data_version")
@@ -205,6 +248,71 @@ impl Store {
     pub async fn close(&self) {
         self.reader.close().await;
         self.writer.close().await;
+    }
+
+    pub async fn enqueue_message(&self, task_id: &str, text: &str) -> Result<usize> {
+        let mut tx = self.begin().await?;
+        sqlx::query("INSERT INTO queued_messages (task_id, text) VALUES (?, ?)")
+            .bind(task_id)
+            .bind(text)
+            .execute(&mut *tx)
+            .await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM queued_messages WHERE task_id = ?")
+                .bind(task_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let position = usize::try_from(count)
+            .map_err(|_| Error::Invalid("Queued message count exceeds usize".into()))?;
+        tx.commit().await?;
+        self.touch();
+        Ok(position)
+    }
+
+    pub async fn take_queued_messages(&self, task_id: &str) -> Result<Vec<String>> {
+        let mut tx = self.begin().await?;
+        let messages =
+            sqlx::query_scalar("SELECT text FROM queued_messages WHERE task_id = ? ORDER BY id")
+                .bind(task_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        sqlx::query("DELETE FROM queued_messages WHERE task_id = ?")
+            .bind(task_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        self.touch();
+        Ok(messages)
+    }
+
+    pub async fn queued_count(&self, task_id: &str) -> Result<usize> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM queued_messages WHERE task_id = ?")
+                .bind(task_id)
+                .fetch_one(&self.reader)
+                .await?;
+        usize::try_from(count)
+            .map_err(|_| Error::Invalid("Queued message count exceeds usize".into()))
+    }
+
+    pub async fn queued_messages(&self, task_id: &str) -> Result<QueuedMessages> {
+        let mut tx = self.begin().await?;
+        let payload: String = sqlx::query_scalar("SELECT payload FROM tasks WHERE id = ?")
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("Unknown task: {task_id}")))?;
+        let messages =
+            sqlx::query_scalar("SELECT text FROM queued_messages WHERE task_id = ? ORDER BY id")
+                .bind(task_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        Ok(QueuedMessages {
+            tx,
+            task: serde_json::from_str(&payload)?,
+            messages,
+            store: self.clone(),
+        })
     }
 
     pub async fn insert(&self, task: &Task) -> Result<()> {
@@ -520,6 +628,86 @@ pub fn validate_id(id: &str) -> Result<()> {
 )]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_messages_survive_reopening_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        store
+            .insert(&Task::new("TASK-Q".into(), "fixture".into(), 1, 1))
+            .await
+            .unwrap();
+        assert_eq!(store.enqueue_message("TASK-Q", "one").await.unwrap(), 1);
+        assert_eq!(store.enqueue_message("TASK-Q", "two").await.unwrap(), 2);
+        drop(store);
+        let reopened = Store::open(dir.path()).await.unwrap();
+        assert_eq!(reopened.queued_count("TASK-Q").await.unwrap(), 2);
+        assert_eq!(
+            reopened.take_queued_messages("TASK-Q").await.unwrap(),
+            ["one", "two"]
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_takes_return_each_queued_message_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        store
+            .insert(&Task::new("TASK-Q".into(), "fixture".into(), 1, 1))
+            .await
+            .unwrap();
+        store.enqueue_message("TASK-Q", "one").await.unwrap();
+        store.enqueue_message("TASK-Q", "two").await.unwrap();
+        let other = Store::open(dir.path()).await.unwrap();
+        let (first, second) = tokio::join!(
+            store.take_queued_messages("TASK-Q"),
+            other.take_queued_messages("TASK-Q")
+        );
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert!(first.is_empty() || second.is_empty());
+        assert_eq!([first, second].concat(), ["one", "two"]);
+        assert!(
+            store
+                .take_queued_messages("TASK-Q")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_follow_up_commit_preserves_the_task_and_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let task = Task::new("TASK-Q".into(), "fixture".into(), 1, 1);
+        store.insert(&task).await.unwrap();
+        store.enqueue_message("TASK-Q", "one").await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_user_message BEFORE INSERT ON events WHEN NEW.kind = 'user_message' BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+            .execute(store.writer()).await.unwrap();
+        let queued = store.queued_messages("TASK-Q").await.unwrap();
+        let mut updated = queued.task().clone();
+        updated.prompt = "changed".into();
+        assert!(queued.commit(&updated, "one").await.is_err());
+        assert_eq!(store.get("TASK-Q").await.unwrap().prompt, task.prompt);
+        assert_eq!(store.take_queued_messages("TASK-Q").await.unwrap(), ["one"]);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_task_cascades_to_its_queued_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        for id in ["TASK-Q", "TASK-R"] {
+            store
+                .insert(&Task::new(id.into(), "fixture".into(), 1, 1))
+                .await
+                .unwrap();
+            store.enqueue_message(id, "one").await.unwrap();
+        }
+        store.delete_task("TASK-Q").await.unwrap();
+        assert_eq!(store.queued_count("TASK-Q").await.unwrap(), 0);
+        assert_eq!(store.take_queued_messages("TASK-R").await.unwrap(), ["one"]);
+    }
 
     #[tokio::test]
     async fn reads_proceed_while_a_write_transaction_is_open() {

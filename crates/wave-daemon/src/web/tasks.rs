@@ -360,9 +360,13 @@ pub(super) struct MessageInput {
     mode: Option<String>,
 }
 
-async fn apply_follow_up(app: &Shared, id: &str, texts: &[String]) -> Result<Task> {
+async fn apply_follow_up(app: &Shared, id: &str, text: Option<&str>) -> Result<Option<Task>> {
     let _lock = Lock::acquire(&app.root.join(format!(".waveos/locks/task-{id}.lock")))?;
-    let mut task = app.store.get(id).await?;
+    let queued = app.store.queued_messages(id).await?;
+    let mut task = queued.task().clone();
+    if text.is_none() && (task.state != TaskState::Done || queued.messages().is_empty()) {
+        return Ok(None);
+    }
     if task.state.active() {
         return Err(conflict(
             "Aguarde a execução atual terminar ou interrompa antes de enviar uma nova instrução",
@@ -373,16 +377,19 @@ async fn apply_follow_up(app: &Shared, id: &str, texts: &[String]) -> Result<Tas
             "Não é possível enviar mensagens para uma tarefa cancelada",
         ));
     }
+    let mut texts = queued.messages().to_vec();
+    if let Some(text) = text {
+        texts.push(text.to_owned());
+    }
     let text = texts.join("\n\n");
     task.prompt = format!("{}\n\n---\nFollow-up:\n{}", task.prompt.trim_end(), text);
     task.follow_up = Some(text.clone());
     task.state = TaskState::Planned;
     task.reason = None;
     task.permission_pending = None;
-    app.store.save(&task).await?;
-    app.store.record(id, "user_message", &text).await?;
-    wave_core::project::export_tasks(&app.root, &app.store).await?;
-    Ok(task)
+    wave_core::project::export_tasks_with_task(&app.root, &app.store, Some(&task)).await?;
+    queued.commit(&task, &text).await?;
+    Ok(Some(task))
 }
 
 fn spawn_boxed(
@@ -393,22 +400,12 @@ fn spawn_boxed(
 }
 
 async fn deliver_queued(app: Shared, id: String) {
-    let queued = wave_core::steer::take_queue(&id);
-    if queued.is_empty() || app.is_stopping() {
+    if app.is_stopping() {
         return;
     }
-    let done = matches!(
-        app.store.get(&id).await.map(|task| task.state),
-        Ok(TaskState::Done)
-    );
-    if !done {
-        for text in &queued {
-            wave_core::steer::enqueue(&id, text);
-        }
-        return;
-    }
-    if apply_follow_up(&app, &id, &queued).await.is_err() {
-        return;
+    match apply_follow_up(&app, &id, None).await {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => return,
     }
     app.notify_change();
     app.runs.lock().await.remove(&id);
@@ -451,7 +448,7 @@ pub(super) async fn message(
                     .await?;
             }
             _ => {
-                let position = wave_core::steer::enqueue(&id, text);
+                let position = app.store.enqueue_message(&id, text).await?;
                 app.store
                     .record(
                         &id,
@@ -464,9 +461,9 @@ pub(super) async fn message(
         app.notify_change();
         return Ok(Json(app.store.get(&id).await?));
     }
-    let mut texts = wave_core::steer::take_queue(&id);
-    texts.push(text.to_owned());
-    let task = apply_follow_up(&app, &id, &texts).await?;
+    let task = apply_follow_up(&app, &id, Some(text))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Follow-up was not applied"))?;
     app.notify_change();
     if input.run.unwrap_or(true) {
         spawn(&app, &id).await?;
@@ -554,4 +551,77 @@ pub(super) async fn park(
     wave_core::project::export_tasks(&app.root, &app.store).await?;
     app.notify_change();
     Ok(Json(task))
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "Fixture setup errors must fail the test"
+)]
+mod tests {
+    use super::*;
+
+    async fn queued_app(state: TaskState) -> (tempfile::TempDir, Shared) {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        wave_core::project::init(root.path()).await.unwrap();
+        let app = super::super::make_app(
+            root.path().to_owned(),
+            4321,
+            "fixture-session-0123456789abcdefghijklmnop".into(),
+        )
+        .await
+        .unwrap();
+        let mut task = Task::new("TASK-Q".into(), "fixture".into(), 1, 1);
+        task.state = state;
+        app.store.insert(&task).await.unwrap();
+        app.store.enqueue_message("TASK-Q", "one").await.unwrap();
+        (root, app)
+    }
+
+    #[tokio::test]
+    async fn automatic_delivery_preserves_messages_unless_the_task_is_done() {
+        for state in [
+            TaskState::Planned,
+            TaskState::InProgress,
+            TaskState::Canceled,
+        ] {
+            let (_root, app) = queued_app(state).await;
+            deliver_queued(app.clone(), "TASK-Q".into()).await;
+            assert_eq!(app.store.queued_count("TASK-Q").await.unwrap(), 1);
+            assert_eq!(app.store.get("TASK-Q").await.unwrap().state, state);
+            assert!(app.store.get("TASK-Q").await.unwrap().follow_up.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_delivery_preserves_messages_when_follow_up_export_fails() {
+        let (root, app) = queued_app(TaskState::Done).await;
+        std::fs::remove_dir_all(root.path().join(".waveos/tasks")).unwrap();
+        std::fs::write(root.path().join(".waveos/tasks"), "blocked").unwrap();
+        deliver_queued(app.clone(), "TASK-Q".into()).await;
+        assert_eq!(app.store.queued_count("TASK-Q").await.unwrap(), 1);
+        assert_eq!(
+            app.store.get("TASK-Q").await.unwrap().state,
+            TaskState::Done
+        );
+        assert!(app.store.get("TASK-Q").await.unwrap().follow_up.is_none());
+    }
+
+    #[tokio::test]
+    async fn automatic_delivery_preserves_messages_during_shutdown() {
+        let (_root, app) = queued_app(TaskState::Done).await;
+        app.begin_shutdown();
+        deliver_queued(app.clone(), "TASK-Q".into()).await;
+        assert_eq!(app.store.queued_count("TASK-Q").await.unwrap(), 1);
+        assert_eq!(
+            app.store.get("TASK-Q").await.unwrap().state,
+            TaskState::Done
+        );
+    }
 }

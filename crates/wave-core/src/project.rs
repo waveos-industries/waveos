@@ -42,10 +42,24 @@ pub async fn init(root: &Path) -> Result<()> {
 }
 
 pub async fn export_tasks(root: &Path, store: &Store) -> Result<()> {
+    export_tasks_with_task(root, store, None).await
+}
+
+pub async fn export_tasks_with_task(
+    root: &Path,
+    store: &Store,
+    pending: Option<&crate::domain::Task>,
+) -> Result<()> {
+    let mut tasks = store.list().await?;
+    if let Some(pending) = pending
+        && let Some(task) = tasks.iter_mut().find(|task| task.id == pending.id)
+    {
+        *task = pending.clone();
+    }
     let mut output = String::from(
         "# Tasks\n\nSQLite is the source of truth. This file is a generated snapshot.\n\n",
     );
-    for task in store.list().await? {
+    for task in &tasks {
         output.push_str(&format!(
             "- [{}] {}: {} ({:?})\n",
             if task.state == crate::domain::State::Done {
@@ -61,9 +75,7 @@ pub async fn export_tasks(root: &Path, store: &Store) -> Result<()> {
     std::fs::create_dir_all(root.join(".waveos/tasks"))?;
     std::fs::write(root.join(".waveos/tasks/_tasks.md"), output)?;
     std::fs::create_dir_all(root.join(".waveos/memory"))?;
-    for task in store
-        .list()
-        .await?
+    for task in tasks
         .iter()
         .filter(|task| task.state == crate::domain::State::Done)
     {
