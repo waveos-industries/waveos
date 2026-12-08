@@ -2,7 +2,7 @@ export type TaskState = 'Planned' | 'Slicing' | 'Routing' | 'InProgress' | 'Veri
 export type Priority = 'low' | 'medium' | 'high' | 'urgent';
 export type Tier = 'fast' | 'deep';
 export type TrustTier = 'official' | 'community' | 'unverified';
-export interface RuntimePreset { id: string; name: string; command: string[]; pass_env: string[]; auth_method: string | null; login_hint: string }
+export interface RuntimePreset { id: string; name: string; command: string[]; pass_env: string[]; auth_method: string | null; login_hint: string; model_flag: string | null; pi: { provider: string; default_model: string; api_key_env: string } | null }
 export interface Model { transport: 'acp' | 'openai'; name: string; runtime?: string; command: string[]; endpoint: string; api_key_env: string; input_micros_per_million: number; output_micros_per_million: number; max_output_tokens: number }
 export interface Config { workspace: { default_mode: string }; policy: { max_attempts: number; timeout_secs: number; context_bytes: number; output_bytes: number; cost_ceiling_micros: number; token_budget: number; require_red: boolean; strict_budget: boolean }; models: { fast: Model; deep: Model }; trust?: { allow_unverified: boolean } }
 export interface Task { archived?: boolean; id: string; title: string; prompt: string; state: TaskState; priority?: Priority; verify: string[]; tier: Tier | null; mode: string | null; agent?: string | null; require_red?: boolean | null; sections: string[]; adrs: string[]; dependencies: string[]; cost_ceiling_micros: number; token_budget: number; spent_micros: number; used_tokens: number; attempts: number; reason: string | null; workspace: string | null; permission_pending: string | null }

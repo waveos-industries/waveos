@@ -26,6 +26,7 @@ pub mod process;
 pub mod profile;
 pub mod project;
 pub mod provider;
+pub mod provider_usage;
 pub mod redaction;
 pub mod router;
 pub mod runs;

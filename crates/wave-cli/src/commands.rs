@@ -76,6 +76,7 @@ wave profile delete ID
 wave runtime list [--json]
 wave runtime check ID
 wave runtime models ID
+wave runtime usage ID
 wave extension list|preview|install|update|enable|disable|input|remove ...
 wave marketplace search|info|refresh|sources ...
 wave recover [RUN_ID]
@@ -1023,6 +1024,12 @@ async fn runtime_command(mut args: Args, config: &Config) -> Result<()> {
             let cwd = std::env::current_dir()?;
             let models = wave_core::runtime_auth::discover_models(config, &id, &cwd).await?;
             println!("{}", serde_json::to_string_pretty(&models)?);
+        }
+        "usage" => {
+            let id = args.next()?;
+            args.finish()?;
+            let snapshot = wave_core::provider_usage::collect(config, &id).await?;
+            println!("{}", serde_json::to_string_pretty(&snapshot)?);
         }
         _ => anyhow::bail!("Unknown runtime command: {action}"),
     }

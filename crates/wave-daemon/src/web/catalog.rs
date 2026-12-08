@@ -60,6 +60,18 @@ pub(super) async fn runtime_auth(
     Ok(Json(serde_json::to_value(report)?))
 }
 
+pub(super) async fn runtime_usage(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let config = Config::load(&app.root)?;
+    let snapshot =
+        wave_core::provider_usage::collect_cached(&config, &id, query.contains_key("refresh"))
+            .await?;
+    Ok(Json(serde_json::to_value(snapshot)?))
+}
+
 pub(super) async fn runtime_models(
     State(app): State<Shared>,
     Path(id): Path<String>,

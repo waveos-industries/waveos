@@ -240,7 +240,11 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
               )}
               <Field
                 label="Modelo"
-                hint="Deixe vazio para usar o padrão da CLI. A troca de modelo exige suporte do agente."
+                hint={
+                  selected?.pi
+                    ? `Deixe vazio para usar ${selected.pi.default_model}. A chave vem da variável ${selected.pi.api_key_env}.`
+                    : "Deixe vazio para usar o padrão da CLI. A troca de modelo exige suporte do agente."
+                }
               >
                 <input name="model" defaultValue={agent.model.name} list="runtime-models" />
                 <datalist id="runtime-models">

@@ -477,6 +477,7 @@ fn routes(app: Shared) -> Router {
         .route("/api/runtimes", get(catalog::runtimes))
         .route("/api/runtimes/{id}/auth", get(catalog::runtime_auth))
         .route("/api/runtimes/{id}/models", get(catalog::runtime_models))
+        .route("/api/runtimes/{id}/usage", get(catalog::runtime_usage))
         .route("/api/config", put(catalog::config))
         .route(
             "/api/agents/{id}",
