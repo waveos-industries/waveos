@@ -4,7 +4,7 @@
 )]
 
 use std::time::Duration;
-use wave_acp::{McpServer, Request, run};
+use wave_acp::{Launch, McpServer, Request, run};
 
 #[tokio::test]
 async fn performs_initialize_new_and_prompt_handshake() {
@@ -32,6 +32,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        launch: Launch::INHERIT,
     })
     .await
     .unwrap();
@@ -65,6 +66,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        launch: Launch::INHERIT,
     };
     let error = run(request(&[])).await.err().unwrap();
     let hash = match error {
@@ -121,6 +123,7 @@ for line in sys.stdin:
         mcp_servers: &servers,
         timeout: Duration::from_secs(5),
         output_limit: 4000,
+        launch: Launch::INHERIT,
     })
     .await
     .unwrap();
@@ -169,6 +172,7 @@ for line in sys.stdin:
             mcp_servers: &[],
             timeout: Duration::from_secs(20),
             output_limit: 10_000,
+            launch: Launch::INHERIT,
         },
         sender,
     )
@@ -218,6 +222,7 @@ async fn native_resume_requires_the_advertised_capability() {
             mcp_servers: &[],
             timeout: Duration::from_secs(5),
             output_limit: 1000,
+            launch: Launch::INHERIT,
         };
         let result = wave_acp::resume(request, "old").await;
         match expected {
@@ -232,4 +237,361 @@ async fn native_resume_requires_the_advertised_capability() {
             )),
         }
     }
+}
+
+#[test]
+fn filtered_environment_drops_secrets_but_keeps_allowlisted_and_explicit_values() {
+    use wave_acp::{EnvPolicy, child_environment};
+    let parent = || {
+        vec![
+            ("PATH".to_string(), "/bin".to_string()),
+            ("HOME".to_string(), "/home/u".to_string()),
+            ("OPENAI_API_KEY".to_string(), "k1".to_string()),
+            ("GITHUB_TOKEN".to_string(), "t1".to_string()),
+            ("SSH_AUTH_SOCK".to_string(), "/tmp/s".to_string()),
+            ("GEMINI_API_KEY".to_string(), "g1".to_string()),
+        ]
+    };
+    let env = vec![("MODE".to_string(), "x".to_string())];
+    let pass = vec!["GEMINI_API_KEY".to_string()];
+    let filtered = child_environment(
+        &Launch {
+            env_policy: EnvPolicy::Filtered,
+            env: &env,
+            pass_env: &pass,
+            auth_method: None,
+        },
+        parent(),
+    );
+    let names: Vec<&str> = filtered.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"PATH") && names.contains(&"HOME"));
+    assert!(names.contains(&"GEMINI_API_KEY") && names.contains(&"MODE"));
+    assert!(!names.contains(&"OPENAI_API_KEY"));
+    assert!(!names.contains(&"GITHUB_TOKEN"));
+    assert!(!names.contains(&"SSH_AUTH_SOCK"));
+
+    let inherited = child_environment(&Launch::INHERIT, parent());
+    assert_eq!(inherited.len(), 6);
+}
+
+#[tokio::test]
+async fn agent_stderr_is_reported_when_it_exits_before_answering() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("crash.py");
+    std::fs::write(
+        &script,
+        "import sys\nsys.stderr.write('adapter failed: login required\\n')\nsys.stderr.flush()\n",
+    )
+    .unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let error = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        error.to_string().contains("adapter failed: login required"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn filtered_launch_hides_secrets_from_the_agent_process() {
+    use wave_acp::EnvPolicy;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("env.py");
+    std::fs::write(&script, r#"import sys,json,os
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  seen='leak' if os.environ.get('WAVE_TEST_SECRET_TOKEN') else 'clean'
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':seen+':'+os.environ.get('WAVE_TEST_MODE','')}}}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let env = vec![("WAVE_TEST_MODE".to_string(), "on".to_string())];
+    let output = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        launch: Launch {
+            env_policy: EnvPolicy::Filtered,
+            env: &env,
+            pass_env: &[],
+            auth_method: None,
+        },
+    })
+    .await
+    .unwrap()
+    .output;
+    assert_eq!(output, "clean:on");
+}
+
+const AUTH_AGENT: &str = r#"import sys,json
+authed=False
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1,'authMethods':[{'id':'oauth-personal','name':'Login'}]}
+ elif m=='authenticate':
+  authed=True;v={}
+ elif m=='session/new':
+  if not authed:
+   print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32000,'message':'Authentication required'}}),flush=True)
+   continue
+  v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ok'}}}}),flush=True)
+  v={'stopReason':'end_turn','usage':{'inputTokens':12,'outputTokens':7}}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#;
+
+#[tokio::test]
+async fn authenticates_with_the_configured_method_and_reports_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("auth.py");
+    std::fs::write(&script, AUTH_AGENT).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let request = |auth_method| Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        launch: Launch {
+            env_policy: wave_acp::EnvPolicy::Inherit,
+            env: &[],
+            pass_env: &[],
+            auth_method,
+        },
+    };
+    let response = run(request(Some("oauth-personal"))).await.unwrap();
+    assert_eq!(response.output, "ok");
+    let usage = response.usage.unwrap();
+    assert_eq!((usage.input_tokens, usage.output_tokens), (12, 7));
+
+    let missing = run(request(None)).await.err().unwrap();
+    assert!(
+        matches!(missing, wave_acp::Error::AuthRequired(_)),
+        "{missing}"
+    );
+    let unknown = run(request(Some("other"))).await.err().unwrap();
+    assert!(
+        unknown.to_string().contains("does not advertise"),
+        "{unknown}"
+    );
+}
+
+#[tokio::test]
+async fn timeout_sends_session_cancel_before_terminating_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("cancelled");
+    let script = dir.path().join("slow.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import sys,json,pathlib
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='session/cancel':
+  pathlib.Path({marker:?}).write_text('yes');continue
+ if m=='initialize':v={{'protocolVersion':1}}
+ elif m=='session/new':v={{'sessionId':'s1'}}
+ elif m=='session/prompt':continue
+ else:v={{}}
+ if 'id' in r:print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':v}}),flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let error = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_millis(800),
+        output_limit: 1000,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(matches!(error, wave_acp::Error::Timeout), "{error}");
+    assert!(marker.exists());
+}
+
+#[test]
+fn npx_prepare_args_cover_the_adapter_package_and_skip_unsafe_forms() {
+    use wave_acp::npx_prepare_args;
+    let owned = |parts: &[&str]| parts.iter().map(|p| (*p).to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        npx_prepare_args(&owned(&["npx", "--yes", "@scope/adapter", "--acp"])).unwrap(),
+        owned(&["--yes", "--package=@scope/adapter", "--call", "exit 0"])
+    );
+    assert!(npx_prepare_args(&owned(&["gemini", "--acp"])).is_none());
+    assert!(npx_prepare_args(&owned(&["npx", "--no-install", "pkg"])).is_none());
+    assert!(npx_prepare_args(&owned(&["npx", "-p", "pkg", "bin"])).is_none());
+    assert!(npx_prepare_args(&owned(&["npx", "--call", "x"])).is_none());
+    assert!(npx_prepare_args(&owned(&["npx", "--yes"])).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn npx_adapters_are_prepared_before_the_handshake_and_failures_are_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("prepared");
+    let npx = dir.path().join("npx");
+    std::fs::write(
+        &npx,
+        format!(
+            r#"#!/usr/bin/env python3
+import sys,json,pathlib
+if '--call' in sys.argv:
+ if 'broken' in ' '.join(sys.argv):
+  sys.stderr.write('npm error code E404\n');sys.exit(1)
+ pathlib.Path({marker:?}).write_text(' '.join(sys.argv[1:]));sys.exit(0)
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={{'protocolVersion':1}}
+ elif m=='session/new':v={{'sessionId':'s1'}}
+ elif m=='session/prompt':
+  print(json.dumps({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':'s1','update':{{'sessionUpdate':'agent_message_chunk','content':{{'type':'text','text':'ready'}}}}}}}}),flush=True)
+  v={{'stopReason':'end_turn'}}
+ else:v={{}}
+ if 'id' in r:print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':v}}),flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&npx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let program = npx.to_string_lossy().into_owned();
+    let good = vec![program.clone(), "--yes".into(), "adapter-pkg".into()];
+    let response = run(Request {
+        command: &good,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.output, "ready");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "--yes --package=adapter-pkg --call exit 0"
+    );
+
+    let broken = vec![program, "--yes".into(), "broken-pkg".into()];
+    let error = run(Request {
+        command: &broken,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        error.to_string().contains("adapter package not found"),
+        "{error}"
+    );
+}
+
+#[test]
+fn parses_models_from_config_options_groups_and_legacy_state() {
+    use wave_acp::parse_models;
+    let modern = serde_json::json!({
+        "sessionId": "s1",
+        "configOptions": [
+            {"id": "mode", "category": "mode", "options": [{"value": "plan", "name": "Plan"}]},
+            {"id": "model", "category": "model", "currentValue": "b", "options": [
+                {"value": "a", "name": "Alpha"},
+                {"group": "g", "name": "Group", "options": [{"value": "b", "name": "Beta"}]}
+            ]}
+        ]
+    });
+    let models = parse_models(&modern);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "a");
+    assert!(!models[0].current);
+    assert_eq!(models[1].name, "Beta");
+    assert!(models[1].current);
+
+    let legacy = serde_json::json!({
+        "sessionId": "s1",
+        "models": {"currentModelId": "x", "availableModels": [{"modelId": "x", "name": "X"}, {"modelId": "y"}]}
+    });
+    let models = parse_models(&legacy);
+    assert_eq!(models.len(), 2);
+    assert!(models[0].current);
+    assert_eq!(models[1].name, "y");
+    assert!(parse_models(&serde_json::json!({"sessionId": "s1"})).is_empty());
+}
+
+#[tokio::test]
+async fn discovers_models_without_sending_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("models.py");
+    std::fs::write(&script, r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1','models':{'currentModelId':'fast','availableModels':[{'modelId':'fast','name':'Fast'},{'modelId':'deep','name':'Deep'}]}}
+ elif m=='session/prompt':sys.exit(3)
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let models = wave_acp::discover_models(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["fast", "deep"]
+    );
+    assert!(models[0].current);
 }

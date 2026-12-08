@@ -1,10 +1,160 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
+
+const STDERR_CAPACITY: usize = 128 * 1024;
+const STDERR_REPORT: usize = 2000;
+const SENSITIVE_MARKERS: [&str; 9] = [
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "SESSION",
+];
+
+const NPX_PREPARE_TIMEOUT: Duration = Duration::from_secs(300);
+
+static NPX_PREPARE_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub fn npx_prepare_args(command: &[String]) -> Option<Vec<String>> {
+    let (program, rest) = command.split_first()?;
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !matches!(name, "npx" | "npx.cmd" | "npx.exe") {
+        return None;
+    }
+    let mut flags = Vec::new();
+    let mut package = None;
+    for argument in rest {
+        if argument.starts_with('-') {
+            if matches!(
+                argument.as_str(),
+                "--no-install" | "--no" | "--yes=false" | "-c" | "--call" | "-p" | "--package"
+            ) || argument.starts_with("--package=")
+                || argument.starts_with("--call=")
+            {
+                return None;
+            }
+            flags.push(argument.clone());
+        } else {
+            package = Some(argument.clone());
+            break;
+        }
+    }
+    let package = package?;
+    let mut args = flags;
+    args.push(format!("--package={package}"));
+    args.push("--call".into());
+    args.push("exit 0".into());
+    Some(args)
+}
+
+async fn prepare_npx(request: &Request<'_>) -> Result<(), Error> {
+    let Some(args) = npx_prepare_args(request.command) else {
+        return Ok(());
+    };
+    let _slot = NPX_PREPARE_SLOT
+        .acquire()
+        .await
+        .map_err(|_| Error::Protocol("Adapter preparation is unavailable".into()))?;
+    let mut command = Command::new(&request.command[0]);
+    command
+        .args(args)
+        .current_dir(request.cwd)
+        .env_clear()
+        .envs(child_environment(&request.launch, std::env::vars()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command.spawn()?;
+    let output = tokio::time::timeout(NPX_PREPARE_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| Error::Protocol("Adapter preparation timed out".into()))??;
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&output.stderr);
+    let tail: String = text
+        .trim()
+        .chars()
+        .rev()
+        .take(STDERR_REPORT)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let kind = if text.contains("E404") || text.contains("ETARGET") {
+        "adapter package not found"
+    } else {
+        "adapter preparation failed"
+    };
+    Err(Error::Protocol(format!("{kind}: {tail}")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnvPolicy {
+    #[default]
+    Inherit,
+    Filtered,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Launch<'a> {
+    pub env_policy: EnvPolicy,
+    pub env: &'a [(String, String)],
+    pub pass_env: &'a [String],
+    pub auth_method: Option<&'a str>,
+}
+
+impl Launch<'static> {
+    pub const INHERIT: Self = Self {
+        env_policy: EnvPolicy::Inherit,
+        env: &[],
+        pass_env: &[],
+        auth_method: None,
+    };
+}
+
+fn is_sensitive(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SENSITIVE_MARKERS
+        .iter()
+        .any(|marker| upper.contains(marker))
+}
+
+pub fn child_environment(
+    launch: &Launch<'_>,
+    parent: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let mut merged: Vec<(String, String)> = match launch.env_policy {
+        EnvPolicy::Inherit => parent.into_iter().collect(),
+        EnvPolicy::Filtered => parent
+            .into_iter()
+            .filter(|(name, _)| {
+                !is_sensitive(name) || launch.pass_env.iter().any(|allowed| allowed == name)
+            })
+            .collect(),
+    };
+    for (name, value) in launch.env {
+        merged.retain(|(existing, _)| existing != name);
+        merged.push((name.clone(), value.clone()));
+    }
+    merged
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,6 +170,8 @@ pub enum Error {
     Permission { hash: String, title: String },
     #[error("This agent does not support resuming a session")]
     ResumeUnsupported,
+    #[error("Agent requires authentication: {0}")]
+    AuthRequired(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,17 +222,46 @@ pub struct Request<'a> {
     pub mcp_servers: &'a [McpServer],
     pub timeout: Duration,
     pub output_limit: usize,
+    pub launch: Launch<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
 }
 
 pub struct Response {
     pub output: String,
     pub session_id: String,
     pub resumable: bool,
+    pub usage: Option<Usage>,
+}
+
+fn parse_usage(response: &Value) -> Option<Usage> {
+    let usage = response
+        .get("usage")
+        .or_else(|| response.pointer("/_meta/usage"))?;
+    let read = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| usage.get(*name).and_then(Value::as_u64))
+    };
+    let input = read(&["inputTokens", "input_tokens"]);
+    let output = read(&["outputTokens", "output_tokens"]);
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    Some(Usage {
+        input_tokens: input.unwrap_or(0),
+        output_tokens: output.unwrap_or(0),
+    })
 }
 
 struct Client {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
+    stderr: Arc<Mutex<VecDeque<u8>>>,
     output: BufReader<ChildStdout>,
     sequence: u64,
     text: String,
@@ -88,30 +269,81 @@ struct Client {
     approved: Vec<String>,
     cwd: std::path::PathBuf,
     updates: Option<tokio::sync::mpsc::Sender<Value>>,
+    session_id: Option<String>,
+}
+
+fn signal_group(child: &Child, signal: &str) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("/bin/kill")
+            .args([signal, "--", &format!("-{pid}")])
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = (child, signal);
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            let _ = std::process::Command::new("/bin/kill")
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .stderr(Stdio::null())
-                .stdout(Stdio::null())
-                .status();
-        }
+        signal_group(&self.child, "-KILL");
         let _ = self.child.start_kill();
     }
 }
 
 impl Client {
     async fn send(&mut self, value: &Value) -> Result<(), Error> {
-        self.input
+        let input = self
+            .input
+            .as_mut()
+            .ok_or_else(|| Error::Protocol("Agent input is closed".into()))?;
+        input
             .write_all(serde_json::to_string(value)?.as_bytes())
             .await?;
-        self.input.write_all(b"\n").await?;
-        self.input.flush().await?;
+        input.write_all(b"\n").await?;
+        input.flush().await?;
         Ok(())
+    }
+
+    fn stderr_tail(&self) -> String {
+        let Ok(buffer) = self.stderr.lock() else {
+            return String::new();
+        };
+        let skip = buffer.len().saturating_sub(STDERR_REPORT);
+        let bytes: Vec<u8> = buffer.iter().skip(skip).copied().collect();
+        String::from_utf8_lossy(&bytes).trim().to_owned()
+    }
+
+    async fn cancel(&mut self) {
+        let Some(session_id) = self.session_id.clone() else {
+            return;
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session_id}})),
+        )
+        .await;
+    }
+
+    async fn shutdown(&mut self) {
+        self.input = None;
+        if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        signal_group(&self.child, "-TERM");
+        if tokio::time::timeout(Duration::from_secs(3), self.child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        signal_group(&self.child, "-KILL");
+        let _ = self.child.start_kill();
+        let _ = self.child.wait().await;
     }
 
     async fn line(&mut self) -> Result<Value, Error> {
@@ -119,7 +351,12 @@ impl Client {
         loop {
             let buffer = self.output.fill_buf().await?;
             if buffer.is_empty() {
-                return Err(Error::Protocol("Agent closed stdout".into()));
+                let tail = self.stderr_tail();
+                return Err(Error::Protocol(if tail.is_empty() {
+                    "Agent closed stdout".into()
+                } else {
+                    format!("Agent closed stdout: {tail}")
+                }));
             }
             let end = buffer.iter().position(|b| *b == b'\n');
             let count = end.map_or(buffer.len(), |n| n + 1);
@@ -149,10 +386,14 @@ impl Client {
                 self.handle(message).await?;
             } else if message.get("id") == Some(&json!(id)) {
                 if let Some(error) = message.get("error") {
-                    return Err(Error::Protocol(format!(
-                        "{}",
-                        error.get("message").unwrap_or(&Value::Null)
-                    )));
+                    let text = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map_or_else(|| "null".to_owned(), str::to_owned);
+                    if error.get("code").and_then(Value::as_i64) == Some(-32000) {
+                        return Err(Error::AuthRequired(text));
+                    }
+                    return Err(Error::Protocol(text));
                 }
                 return message
                     .get("result")
@@ -249,30 +490,131 @@ impl Client {
     }
 }
 
-pub async fn run(request: Request<'_>) -> Result<Response, Error> {
-    tokio::time::timeout(request.timeout, execute(request, None, None))
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub name: String,
+    pub current: bool,
+}
+
+fn collect_options(options: &[Value], current: Option<&str>, into: &mut Vec<ModelOption>) {
+    for option in options {
+        if let Some(nested) = option.get("options").and_then(Value::as_array) {
+            collect_options(nested, current, into);
+            continue;
+        }
+        let Some(id) = option.get("value").and_then(Value::as_str) else {
+            continue;
+        };
+        into.push(ModelOption {
+            id: id.to_owned(),
+            name: option
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_owned(),
+            current: current == Some(id),
+        });
+    }
+}
+
+pub fn parse_models(session: &Value) -> Vec<ModelOption> {
+    let mut models = Vec::new();
+    if let Some(option) = session
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|o| o.get("category").and_then(Value::as_str) == Some("model"))
+        })
+    {
+        let current = option.get("currentValue").and_then(Value::as_str);
+        if let Some(options) = option.get("options").and_then(Value::as_array) {
+            collect_options(options, current, &mut models);
+        }
+    }
+    if models.is_empty()
+        && let Some(state) = session.get("models")
+    {
+        let current = state.get("currentModelId").and_then(Value::as_str);
+        for entry in state
+            .get("availableModels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = entry.get("modelId").and_then(Value::as_str) else {
+                continue;
+            };
+            models.push(ModelOption {
+                id: id.to_owned(),
+                name: entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_owned(),
+                current: current == Some(id),
+            });
+        }
+    }
+    models
+}
+
+pub async fn discover_models(request: Request<'_>) -> Result<Vec<ModelOption>, Error> {
+    prepare_npx(&request).await?;
+    let deadline = tokio::time::Instant::now() + request.timeout;
+    let mut connection = tokio::time::timeout_at(deadline, connect(&request))
         .await
-        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Timeout)??;
+    let result = tokio::time::timeout_at(deadline, open_session(&mut connection, &request, None))
+        .await
+        .map_err(|_| Error::Timeout)
+        .and_then(|opened| opened)
+        .map(|(_, session)| parse_models(&session));
+    connection.client.shutdown().await;
+    result
+}
+
+pub async fn run(request: Request<'_>) -> Result<Response, Error> {
+    execute(request, None, None).await
 }
 
 pub async fn run_with_updates(
     request: Request<'_>,
     updates: tokio::sync::mpsc::Sender<Value>,
 ) -> Result<Response, Error> {
-    tokio::time::timeout(request.timeout, execute(request, Some(updates), None))
-        .await
-        .map_err(|_| Error::Timeout)?
+    execute(request, Some(updates), None).await
 }
 
 pub async fn resume(request: Request<'_>, session_id: &str) -> Result<Response, Error> {
-    tokio::time::timeout(request.timeout, execute(request, None, Some(session_id)))
-        .await
-        .map_err(|_| Error::Timeout)?
+    execute(request, None, Some(session_id)).await
 }
 
 struct Connection {
     client: Client,
     resumable: bool,
+    auth_methods: Vec<String>,
+}
+
+async fn authenticate(
+    connection: &mut Connection,
+    request: &Request<'_>,
+    error: Error,
+) -> Result<(), Error> {
+    let Some(method) = request.launch.auth_method else {
+        return Err(error);
+    };
+    if !connection.auth_methods.iter().any(|id| id == method) {
+        return Err(Error::Protocol(format!(
+            "Agent does not advertise authentication method {method}"
+        )));
+    }
+    connection
+        .client
+        .call("authenticate", json!({"methodId":method}))
+        .await
+        .map(|_| ())
 }
 
 async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
@@ -284,9 +626,11 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
     command
         .args(arguments)
         .current_dir(request.cwd)
+        .env_clear()
+        .envs(child_environment(&request.launch, std::env::vars()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
@@ -301,9 +645,26 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
             .take()
             .ok_or_else(|| Error::Protocol("Missing stdout".into()))?,
     );
+    let stderr = Arc::new(Mutex::new(VecDeque::new()));
+    if let Some(mut pipe) = child.stderr.take() {
+        let sink = Arc::clone(&stderr);
+        tokio::spawn(async move {
+            let mut chunk = [0u8; 4096];
+            while let Ok(count) = pipe.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                let Ok(mut buffer) = sink.lock() else { break };
+                buffer.extend(&chunk[..count]);
+                let excess = buffer.len().saturating_sub(STDERR_CAPACITY);
+                buffer.drain(..excess);
+            }
+        });
+    }
     let mut client = Client {
         child,
-        input,
+        input: Some(input),
+        stderr,
         output,
         sequence: 0,
         text: String::new(),
@@ -311,6 +672,7 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
         approved: request.approved_tools.to_vec(),
         cwd: request.cwd.canonicalize()?,
         updates: None,
+        session_id: None,
     };
     let initialized = client.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"waveos","version":env!("CARGO_PKG_VERSION")}})).await?;
     if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
@@ -320,7 +682,21 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
         .pointer("/agentCapabilities/loadSession")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    Ok(Connection { client, resumable })
+    let auth_methods = initialized
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .map(|methods| {
+            methods
+                .iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Connection {
+        client,
+        resumable,
+        auth_methods,
+    })
 }
 
 async fn open_session(
@@ -335,7 +711,17 @@ async fn open_session(
         .collect();
     let mut parameters = json!({"cwd":request.cwd,"mcpServers":mcp_servers});
     let Some(previous) = resume else {
-        let session = connection.client.call("session/new", parameters).await?;
+        let session = match connection
+            .client
+            .call("session/new", parameters.clone())
+            .await
+        {
+            Err(error @ Error::AuthRequired(_)) => {
+                authenticate(connection, request, error).await?;
+                connection.client.call("session/new", parameters).await?
+            }
+            other => other?,
+        };
         let session_id = session
             .get("sessionId")
             .and_then(Value::as_str)
@@ -347,7 +733,17 @@ async fn open_session(
         return Err(Error::ResumeUnsupported);
     }
     parameters["sessionId"] = json!(previous);
-    let session = connection.client.call("session/load", parameters).await?;
+    let session = match connection
+        .client
+        .call("session/load", parameters.clone())
+        .await
+    {
+        Err(error @ Error::AuthRequired(_)) => {
+            authenticate(connection, request, error).await?;
+            connection.client.call("session/load", parameters).await?
+        }
+        other => other?,
+    };
     connection.client.text.clear();
     Ok((previous.to_owned(), session))
 }
@@ -357,8 +753,35 @@ async fn execute(
     updates: Option<tokio::sync::mpsc::Sender<Value>>,
     resume: Option<&str>,
 ) -> Result<Response, Error> {
-    let mut connection = connect(&request).await?;
-    let (session_id, session) = open_session(&mut connection, &request, resume).await?;
+    prepare_npx(&request).await?;
+    let deadline = tokio::time::Instant::now() + request.timeout;
+    let mut connection = tokio::time::timeout_at(deadline, connect(&request))
+        .await
+        .map_err(|_| Error::Timeout)??;
+    let result = tokio::time::timeout_at(
+        deadline,
+        converse(&mut connection, &request, updates, resume),
+    )
+    .await;
+    let result = match result {
+        Ok(result) => result,
+        Err(_) => {
+            connection.client.cancel().await;
+            Err(Error::Timeout)
+        }
+    };
+    connection.client.shutdown().await;
+    result
+}
+
+async fn converse(
+    connection: &mut Connection,
+    request: &Request<'_>,
+    updates: Option<tokio::sync::mpsc::Sender<Value>>,
+    resume: Option<&str>,
+) -> Result<Response, Error> {
+    let (session_id, session) = open_session(connection, request, resume).await?;
+    connection.client.session_id = Some(session_id.clone());
     connection.client.updates = updates;
     let resumable = connection.resumable;
     let client = &mut connection.client;
@@ -410,5 +833,6 @@ async fn execute(
         output: std::mem::take(&mut client.text),
         session_id,
         resumable,
+        usage: parse_usage(&response),
     })
 }

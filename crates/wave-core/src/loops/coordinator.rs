@@ -436,8 +436,9 @@ impl LoopService {
                 ));
             }
             let prompt = format!("{REVIEW_INSTRUCTIONS}\n\n{prompt}");
+            let launch = self.config.launch(&agent.model);
             wave_acp::run(wave_acp::Request {
-                command: &agent.model.command,
+                command: &launch.command,
                 cwd: &workspace,
                 prompt: &prompt,
                 model: &agent.model.name,
@@ -445,6 +446,7 @@ impl LoopService {
                 mcp_servers: &[],
                 timeout,
                 output_limit: self.config.policy.output_bytes,
+                launch: launch.as_acp(),
             })
             .await
             .map_err(|error| Error::Invalid(error.to_string()))?

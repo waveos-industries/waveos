@@ -132,3 +132,89 @@ fn typed_mode_and_transport_keep_the_stored_format() {
     legacy["mode"] = "detached".into();
     assert!(serde_json::from_value::<Task>(legacy).is_err());
 }
+
+#[test]
+fn runtime_registry_resolves_launch_command_and_rejects_bad_references() {
+    use wave_core::config::Config;
+    let config: Config = toml::from_str(
+        "[runtimes.gemini]\ncommand = [\"gemini\", \"--acp\"]\n\n[models.deep]\nruntime = \"gemini\"\n",
+    )
+    .unwrap();
+    config.validate().unwrap();
+    assert_eq!(
+        config.launch(&config.models.deep).command,
+        vec!["gemini".to_string(), "--acp".to_string()]
+    );
+
+    let legacy: Config = toml::from_str("[models.deep]\ncommand = [\"codex-acp\"]\n").unwrap();
+    legacy.validate().unwrap();
+    assert_eq!(
+        legacy.launch(&legacy.models.deep).command,
+        vec!["codex-acp".to_string()]
+    );
+
+    let unknown: Config = toml::from_str("[models.deep]\nruntime = \"missing\"\n").unwrap();
+    assert!(unknown.validate().is_err());
+
+    let both: Config = toml::from_str(
+        "[runtimes.a]\ncommand = [\"a\"]\n\n[models.deep]\nruntime = \"a\"\ncommand = [\"b\"]\n",
+    )
+    .unwrap();
+    assert!(both.validate().is_err());
+
+    let empty: Config = toml::from_str("[runtimes.a]\ncommand = []\n").unwrap();
+    assert!(empty.validate().is_err());
+}
+
+#[test]
+fn runtime_env_policy_defaults_to_filtered_and_legacy_commands_inherit() {
+    use wave_core::config::{Config, EnvPolicy};
+    let config: Config = toml::from_str(
+        "[runtimes.gemini]\ncommand = [\"gemini\", \"--acp\"]\npass_env = [\"GEMINI_API_KEY\"]\n[runtimes.gemini.env]\nMODE = \"x\"\n\n[models.deep]\nruntime = \"gemini\"\n\n[models.fast]\ncommand = [\"codex-acp\"]\n",
+    )
+    .unwrap();
+    let deep = config.launch(&config.models.deep);
+    assert_eq!(deep.env_policy, EnvPolicy::Filtered);
+    assert_eq!(deep.pass_env, vec!["GEMINI_API_KEY".to_string()]);
+    assert_eq!(deep.env, vec![("MODE".to_string(), "x".to_string())]);
+    let fast = config.launch(&config.models.fast);
+    assert_eq!(fast.env_policy, EnvPolicy::Inherit);
+}
+
+#[test]
+fn builtin_runtime_presets_resolve_by_id_and_alias_and_can_be_overridden() {
+    use wave_core::{config::Config, runtimes};
+    let config: Config = toml::from_str("[models.deep]\nruntime = \"gemini-cli\"\n").unwrap();
+    config.validate().unwrap();
+    let launch = config.launch(&config.models.deep);
+    assert_eq!(
+        launch.command,
+        vec!["gemini".to_string(), "--acp".to_string()]
+    );
+    assert!(launch.pass_env.contains(&"GEMINI_API_KEY".to_string()));
+
+    let copilot: Config = toml::from_str("[models.fast]\nruntime = \"copilot\"\n").unwrap();
+    assert_eq!(
+        copilot.launch(&copilot.models.fast).auth_method.as_deref(),
+        Some("copilot-login")
+    );
+
+    let overridden: Config = toml::from_str(
+        "[runtimes.gemini]\ncommand = [\"/opt/gemini\", \"--acp\"]\n\n[models.deep]\nruntime = \"gemini\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        overridden.launch(&overridden.models.deep).command[0],
+        "/opt/gemini"
+    );
+
+    let mut ids: Vec<&str> = runtimes::presets().iter().map(|p| p.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), runtimes::presets().len());
+    assert!(
+        runtimes::presets()
+            .iter()
+            .all(|preset| !preset.command.is_empty())
+    );
+}

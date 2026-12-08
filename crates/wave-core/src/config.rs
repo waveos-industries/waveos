@@ -1,5 +1,6 @@
 use crate::{Error, Result, domain::WorkspaceMode};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -8,6 +9,7 @@ pub struct Config {
     pub workspace: Workspace,
     pub policy: Policy,
     pub models: Models,
+    pub runtimes: BTreeMap<String, Runtime>,
     pub trust: Trust,
 }
 
@@ -51,11 +53,54 @@ pub struct Models {
     pub deep: Model,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvPolicy {
+    Inherit,
+    #[default]
+    Filtered,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Runtime {
+    pub command: Vec<String>,
+    pub env_policy: EnvPolicy,
+    pub env: BTreeMap<String, String>,
+    pub pass_env: Vec<String>,
+    pub auth_method: Option<String>,
+    pub auth_status: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedLaunch {
+    pub command: Vec<String>,
+    pub env_policy: EnvPolicy,
+    pub env: Vec<(String, String)>,
+    pub pass_env: Vec<String>,
+    pub auth_method: Option<String>,
+}
+
+impl ResolvedLaunch {
+    pub fn as_acp(&self) -> wave_acp::Launch<'_> {
+        wave_acp::Launch {
+            env_policy: match self.env_policy {
+                EnvPolicy::Inherit => wave_acp::EnvPolicy::Inherit,
+                EnvPolicy::Filtered => wave_acp::EnvPolicy::Filtered,
+            },
+            env: &self.env,
+            pass_env: &self.pass_env,
+            auth_method: self.auth_method.as_deref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Model {
     pub transport: Transport,
     pub name: String,
+    pub runtime: String,
     pub command: Vec<String>,
     pub endpoint: String,
     pub api_key_env: String,
@@ -90,6 +135,7 @@ impl Default for Model {
         Self {
             transport: Transport::Acp,
             name: String::new(),
+            runtime: String::new(),
             command: Vec::new(),
             endpoint: String::new(),
             api_key_env: "WAVE_API_KEY".into(),
@@ -114,7 +160,27 @@ impl Config {
         {
             return Err(Error::Invalid("Policy limits must be positive".into()));
         }
+        for (id, runtime) in &self.runtimes {
+            if id.trim().is_empty() || runtime.command.is_empty() {
+                return Err(Error::Invalid(
+                    "Runtime requires a non-empty id and command".into(),
+                ));
+            }
+        }
         for model in [&self.models.fast, &self.models.deep] {
+            if !model.runtime.is_empty() {
+                if !model.command.is_empty() {
+                    return Err(Error::Invalid(
+                        "Model cannot set both runtime and command".into(),
+                    ));
+                }
+                if self.resolve_runtime(&model.runtime).is_none() {
+                    return Err(Error::Invalid(format!(
+                        "Unknown runtime: {}",
+                        model.runtime
+                    )));
+                }
+            }
             if model.max_output_tokens == 0 {
                 return Err(Error::Invalid("Model output limit must be positive".into()));
             }
@@ -123,6 +189,34 @@ impl Config {
             }
         }
         Ok(())
+    }
+    pub fn resolve_runtime(&self, id: &str) -> Option<Runtime> {
+        self.runtimes
+            .get(id)
+            .cloned()
+            .or_else(|| crate::runtimes::preset(id).map(crate::runtimes::Preset::to_runtime))
+    }
+    pub fn launch(&self, model: &Model) -> ResolvedLaunch {
+        match self.resolve_runtime(&model.runtime) {
+            Some(runtime) if !model.runtime.is_empty() => ResolvedLaunch {
+                command: runtime.command,
+                env_policy: runtime.env_policy,
+                env: runtime
+                    .env
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+                pass_env: runtime.pass_env,
+                auth_method: runtime.auth_method,
+            },
+            _ => ResolvedLaunch {
+                command: model.command.clone(),
+                env_policy: EnvPolicy::Inherit,
+                env: Vec::new(),
+                pass_env: Vec::new(),
+                auth_method: None,
+            },
+        }
     }
     pub fn model(&self, tier: crate::domain::Tier) -> &Model {
         match tier {

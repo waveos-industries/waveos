@@ -29,6 +29,8 @@ pub mod provider;
 pub mod redaction;
 pub mod router;
 pub mod runs;
+pub mod runtime_auth;
+pub mod runtimes;
 pub mod security;
 pub mod sessions;
 pub mod store;

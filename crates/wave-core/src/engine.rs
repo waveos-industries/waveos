@@ -312,11 +312,12 @@ impl Engine {
                 if let Some(hosted) = &hosted_mcp {
                     session_mcps.push(hosted.mcp_server());
                 }
+                let launch = self.config.launch(&model);
                 match self
                     .acp_stream(
                         id,
                         wave_acp::Request {
-                            command: &model.command,
+                            command: &launch.command,
                             cwd: &workspace.path,
                             prompt: &prompt,
                             model: &model.name,
@@ -324,6 +325,7 @@ impl Engine {
                             mcp_servers: &session_mcps,
                             timeout,
                             output_limit: self.config.policy.output_bytes,
+                            launch: launch.as_acp(),
                         },
                         redactor,
                     )
@@ -334,7 +336,7 @@ impl Engine {
                             id: response.session_id.clone(),
                             resumable: response.resumable,
                         });
-                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
+                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","usage":response.usage.map(|usage| serde_json::json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens})),"mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
                     Err(AcpStreamError::Agent(wave_acp::Error::Permission { hash, title })) => {
@@ -346,7 +348,7 @@ impl Engine {
                         )));
                     }
                     Err(AcpStreamError::Agent(error)) => {
-                        return Err(Error::Invalid(error.to_string()));
+                        return Err(Error::Invalid(redactor.redact(&error.to_string())));
                     }
                     Err(AcpStreamError::Persistence(error)) => return Err(error),
                 }
