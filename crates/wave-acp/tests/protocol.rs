@@ -33,6 +33,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -68,6 +69,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     };
     let error = run(request(&[])).await.err().unwrap();
@@ -126,6 +128,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 4000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -176,6 +179,7 @@ for line in sys.stdin:
             timeout: Duration::from_secs(20),
             output_limit: 10_000,
             prefer_read_only: false,
+            steer: None,
             launch: Launch::INHERIT,
         },
         sender,
@@ -227,6 +231,7 @@ async fn native_resume_requires_the_advertised_capability() {
             timeout: Duration::from_secs(5),
             output_limit: 1000,
             prefer_read_only: false,
+            steer: None,
             launch: Launch::INHERIT,
         };
         let result = wave_acp::resume(request, "old").await;
@@ -299,6 +304,7 @@ async fn agent_stderr_is_reported_when_it_exits_before_answering() {
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -339,6 +345,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch {
             env_policy: EnvPolicy::Filtered,
             env: &env,
@@ -387,6 +394,7 @@ async fn authenticates_with_the_configured_method_and_reports_usage() {
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch {
             env_policy: wave_acp::EnvPolicy::Inherit,
             env: &[],
@@ -444,6 +452,7 @@ for line in sys.stdin:
         timeout: Duration::from_millis(800),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -510,6 +519,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -531,6 +541,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -597,6 +608,7 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only: false,
+        steer: None,
         launch: Launch::INHERIT,
     })
     .await
@@ -674,10 +686,205 @@ for line in sys.stdin:
         timeout: Duration::from_secs(5),
         output_limit: 1000,
         prefer_read_only,
+        steer: None,
         launch: Launch::INHERIT,
     };
     run(request(false)).await.unwrap();
     assert!(!seen.exists());
     run(request(true)).await.unwrap();
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), "plan;");
+}
+
+#[tokio::test]
+async fn a_rejected_session_load_is_reported_as_a_resume_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("load.py");
+    std::fs::write(&script, r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1,'agentCapabilities':{'loadSession':True}}
+ elif m=='session/load':
+  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'error':{'code':-32603,'message':'unknown session'}}),flush=True)
+  continue
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#).unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let error = wave_acp::resume(
+        Request {
+            command: &args,
+            cwd: dir.path(),
+            prompt: "test",
+            model: "",
+            approved_tools: &[],
+            mcp_servers: &[],
+            timeout: Duration::from_secs(5),
+            output_limit: 1000,
+            prefer_read_only: false,
+            steer: None,
+            launch: Launch::INHERIT,
+        },
+        "gone",
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        matches!(error, wave_acp::Error::ResumeFailed(ref m) if m.contains("unknown session")),
+        "{error}"
+    );
+}
+
+const STEER_AGENT: &str = r#"import sys,json,time
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':
+  v={'protocolVersion':1}
+  if SUPPORTED:v['_meta']={'steering':{'supported':True}}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'usage_update','used':4200,'size':10000}}}),flush=True)
+  if SUPPORTED:
+   steer=json.loads(sys.stdin.readline())
+   assert steer['method']=='_session/steering'
+   text=steer['params']['prompt'][0]['text']
+   print(json.dumps({'jsonrpc':'2.0','id':steer['id'],'result':{'outcome':'injected'}}),flush=True)
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'steered:'+text}}}}),flush=True)
+  else:
+   time.sleep(1.0)
+   print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'plain'}}}}),flush=True)
+  v={'stopReason':'end_turn'}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#;
+
+async fn steered_run(supported: bool) -> (String, Option<(u64, u64)>, wave_acp::SteerOutcome) {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("steer.py");
+    std::fs::write(
+        &script,
+        format!(
+            "SUPPORTED={}\n{STEER_AGENT}",
+            if supported { "True" } else { "False" }
+        ),
+    )
+    .unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+    let operation = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "go",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        prefer_read_only: false,
+        steer: Some(&mut receiver),
+        launch: Launch::INHERIT,
+    });
+    let steering = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let (reply, outcome) = tokio::sync::oneshot::channel();
+        sender
+            .send(wave_acp::SteerCommand {
+                text: "use the other file".into(),
+                reply,
+            })
+            .await
+            .unwrap();
+        outcome.await.unwrap()
+    };
+    let (response, outcome) = tokio::join!(operation, steering);
+    let response = response.unwrap();
+    (
+        response.output,
+        response.context.map(|c| (c.used, c.size)),
+        outcome,
+    )
+}
+
+#[tokio::test]
+async fn steering_is_injected_during_a_turn_when_the_agent_advertises_it() {
+    let (output, context, outcome) = steered_run(true).await;
+    assert_eq!(output, "steered:use the other file");
+    assert_eq!(context, Some((4200, 10_000)));
+    assert!(
+        matches!(outcome, wave_acp::SteerOutcome::Injected),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn steering_is_refused_without_the_capability_and_the_turn_still_completes() {
+    let (output, context, outcome) = steered_run(false).await;
+    assert_eq!(output, "plain");
+    assert_eq!(context, Some((4200, 10_000)));
+    assert!(
+        matches!(outcome, wave_acp::SteerOutcome::Unsupported(_)),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn native_fork_creates_a_new_session_and_requires_the_advertised_capability() {
+    let dir = tempfile::tempdir().unwrap();
+    for (capabilities, expected) in [
+        ("{}", None),
+        (
+            "{'sessionCapabilities':{'fork':{}}}",
+            Some("continued forked-1"),
+        ),
+    ] {
+        let script = dir.path().join("fork.py");
+        std::fs::write(
+            &script,
+            format!(
+                r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={{'protocolVersion':1,'agentCapabilities':{capabilities}}}
+ elif m=='session/fork':v={{'sessionId':'forked-1'}}
+ elif m=='session/prompt':
+  print(json.dumps({{'jsonrpc':'2.0','method':'session/update','params':{{'sessionId':r['params']['sessionId'],'update':{{'sessionUpdate':'agent_message_chunk','content':{{'type':'text','text':'continued '+r['params']['sessionId']}}}}}}}}),flush=True)
+  v={{'stopReason':'end_turn'}}
+ else:v={{}}
+ if 'id' in r:print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':v}}),flush=True)
+"#
+            ),
+        )
+        .unwrap();
+        let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+        let (sender, _updates) = tokio::sync::mpsc::channel(16);
+        let result = wave_acp::fork_with_updates(
+            Request {
+                command: &args,
+                cwd: dir.path(),
+                prompt: "test",
+                model: "",
+                approved_tools: &[],
+                mcp_servers: &[],
+                timeout: Duration::from_secs(5),
+                output_limit: 1000,
+                prefer_read_only: false,
+                steer: None,
+                launch: Launch::INHERIT,
+            },
+            "origin",
+            sender,
+        )
+        .await;
+        match expected {
+            Some(output) => {
+                let response = result.unwrap();
+                assert_eq!(response.output, output);
+                assert_eq!(response.session_id, "forked-1");
+            }
+            None => assert!(matches!(
+                result.err().unwrap(),
+                wave_acp::Error::ResumeUnsupported
+            )),
+        }
+    }
 }

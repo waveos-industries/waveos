@@ -172,6 +172,8 @@ pub enum Error {
     ResumeUnsupported,
     #[error("Agent requires authentication: {0}")]
     AuthRequired(String),
+    #[error("The agent could not resume the session: {0}")]
+    ResumeFailed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +225,7 @@ pub struct Request<'a> {
     pub timeout: Duration,
     pub output_limit: usize,
     pub prefer_read_only: bool,
+    pub steer: Option<&'a mut tokio::sync::mpsc::Receiver<SteerCommand>>,
     pub launch: Launch<'a>,
 }
 
@@ -272,6 +275,31 @@ pub fn choose_read_only_mode(session: &Value) -> Option<ModeChoice> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub size: u64,
+}
+
+#[derive(Debug)]
+pub enum SteerOutcome {
+    Injected,
+    Pending,
+    Unsupported(String),
+}
+
+#[derive(Debug)]
+pub struct SteerCommand {
+    pub text: String,
+    pub reply: tokio::sync::oneshot::Sender<SteerOutcome>,
+}
+
+enum Step {
+    Message(Value),
+    Handled,
+    Closed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Usage {
     pub input_tokens: u64,
@@ -283,6 +311,8 @@ pub struct Response {
     pub session_id: String,
     pub resumable: bool,
     pub usage: Option<Usage>,
+    pub context: Option<ContextUsage>,
+    pub steering: bool,
 }
 
 fn parse_usage(response: &Value) -> Option<Usage> {
@@ -317,6 +347,10 @@ struct Client {
     cwd: std::path::PathBuf,
     updates: Option<tokio::sync::mpsc::Sender<Value>>,
     session_id: Option<String>,
+    pending: Vec<u8>,
+    context: Option<ContextUsage>,
+    steering: bool,
+    steer_waiting: std::collections::HashMap<u64, tokio::sync::oneshot::Sender<SteerOutcome>>,
 }
 
 fn signal_group(child: &Child, signal: &str) {
@@ -394,7 +428,6 @@ impl Client {
     }
 
     async fn line(&mut self) -> Result<Value, Error> {
-        let mut bytes = Vec::new();
         loop {
             let buffer = self.output.fill_buf().await?;
             if buffer.is_empty() {
@@ -407,30 +440,105 @@ impl Client {
             }
             let end = buffer.iter().position(|b| *b == b'\n');
             let count = end.map_or(buffer.len(), |n| n + 1);
-            if bytes.len() + count > 2_000_000 {
+            if self.pending.len() + count > 2_000_000 {
                 return Err(Error::Protocol("Message exceeds 2 MB".into()));
             }
-            bytes.extend_from_slice(&buffer[..count]);
+            self.pending.extend_from_slice(&buffer[..count]);
             self.output.consume(count);
             if end.is_some() {
-                break;
+                let bytes = std::mem::take(&mut self.pending);
+                return Ok(serde_json::from_slice(&bytes)?);
             }
         }
-        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn dispatch_steer(&mut self, command: SteerCommand) -> Result<(), Error> {
+        let Some(session_id) = self.session_id.clone().filter(|_| self.steering) else {
+            let _ = command.reply.send(SteerOutcome::Unsupported(
+                "The agent does not advertise steering".into(),
+            ));
+            return Ok(());
+        };
+        self.sequence += 1;
+        let id = self.sequence;
+        self.steer_waiting.insert(id, command.reply);
+        self.send(&json!({
+            "jsonrpc":"2.0",
+            "id":id,
+            "method":"_session/steering",
+            "params":{
+                "sessionId":session_id,
+                "prompt":[{"type":"text","text":command.text}],
+                "_meta":{"steering":{"idleBehavior":"promptRequired"}}
+            }
+        }))
+        .await
+    }
+
+    fn resolve_steer(&mut self, id: u64, message: &Value) {
+        let Some(reply) = self.steer_waiting.remove(&id) else {
+            return;
+        };
+        let outcome = if message.get("error").is_some() {
+            SteerOutcome::Unsupported("The agent rejected the steering request".into())
+        } else {
+            match message.pointer("/result/outcome").and_then(Value::as_str) {
+                Some("injected") => SteerOutcome::Injected,
+                Some("pending_injection") => SteerOutcome::Pending,
+                Some(other) => SteerOutcome::Unsupported(format!("Steering outcome: {other}")),
+                None => SteerOutcome::Unsupported("Steering response has no outcome".into()),
+            }
+        };
+        let _ = reply.send(outcome);
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, Error> {
+        self.call_with(method, params, None).await
+    }
+
+    async fn call_with(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut steer: Option<&mut tokio::sync::mpsc::Receiver<SteerCommand>>,
+    ) -> Result<Value, Error> {
         self.sequence += 1;
         let id = self.sequence;
         self.send(&json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
             .await?;
         loop {
-            let message = self.line().await?;
+            let step = match steer.as_mut() {
+                Some(receiver) => tokio::select! {
+                    line = self.line() => Step::Message(line?),
+                    command = receiver.recv() => match command {
+                        Some(command) => {
+                            self.dispatch_steer(command).await?;
+                            Step::Handled
+                        }
+                        None => Step::Closed,
+                    },
+                },
+                None => Step::Message(self.line().await?),
+            };
+            let message = match step {
+                Step::Message(message) => message,
+                Step::Handled => continue,
+                Step::Closed => {
+                    steer = None;
+                    continue;
+                }
+            };
             if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
                 return Err(Error::Protocol("Invalid JSON-RPC version".into()));
             }
             if message.get("method").is_some() {
                 self.handle(message).await?;
+            } else if let Some(waiting) = message
+                .get("id")
+                .and_then(Value::as_u64)
+                .filter(|candidate| self.steer_waiting.contains_key(candidate))
+            {
+                self.resolve_steer(waiting, &message);
             } else if message.get("id") == Some(&json!(id)) {
                 if let Some(error) = message.get("error") {
                     let text = error
@@ -456,6 +564,21 @@ impl Client {
             .and_then(Value::as_str)
             .unwrap_or_default();
         if method == "session/update" {
+            if message
+                .pointer("/params/update/sessionUpdate")
+                .and_then(Value::as_str)
+                == Some("usage_update")
+                && let (Some(used), Some(size)) = (
+                    message
+                        .pointer("/params/update/used")
+                        .and_then(Value::as_u64),
+                    message
+                        .pointer("/params/update/size")
+                        .and_then(Value::as_u64),
+                )
+            {
+                self.context = Some(ContextUsage { used, size });
+            }
             if let Some(sender) = &self.updates {
                 let update = message
                     .pointer("/params/update")
@@ -635,12 +758,35 @@ pub async fn run_with_updates(
 }
 
 pub async fn resume(request: Request<'_>, session_id: &str) -> Result<Response, Error> {
-    execute(request, None, Some(session_id)).await
+    execute(request, None, Some(Attach::Load(session_id))).await
+}
+
+pub async fn fork_with_updates(
+    request: Request<'_>,
+    session_id: &str,
+    updates: tokio::sync::mpsc::Sender<Value>,
+) -> Result<Response, Error> {
+    execute(request, Some(updates), Some(Attach::Fork(session_id))).await
+}
+
+#[derive(Clone, Copy)]
+enum Attach<'a> {
+    Load(&'a str),
+    Fork(&'a str),
+}
+
+pub async fn resume_with_updates(
+    request: Request<'_>,
+    session_id: &str,
+    updates: tokio::sync::mpsc::Sender<Value>,
+) -> Result<Response, Error> {
+    execute(request, Some(updates), Some(Attach::Load(session_id))).await
 }
 
 struct Connection {
     client: Client,
     resumable: bool,
+    forkable: bool,
     auth_methods: Vec<String>,
 }
 
@@ -720,6 +866,10 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
         cwd: request.cwd.canonicalize()?,
         updates: None,
         session_id: None,
+        pending: Vec::new(),
+        context: None,
+        steering: false,
+        steer_waiting: std::collections::HashMap::new(),
     };
     let initialized = client.call("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"waveos","version":env!("CARGO_PKG_VERSION")}})).await?;
     if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
@@ -729,6 +879,9 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
         .pointer("/agentCapabilities/loadSession")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let forkable = initialized
+        .pointer("/agentCapabilities/sessionCapabilities/fork")
+        .is_some_and(|value| !value.is_null() && value != &Value::Bool(false));
     let auth_methods = initialized
         .get("authMethods")
         .and_then(Value::as_array)
@@ -739,9 +892,14 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
                 .collect()
         })
         .unwrap_or_default();
+    client.steering = initialized
+        .pointer("/_meta/steering/supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(Connection {
         client,
         resumable,
+        forkable,
         auth_methods,
     })
 }
@@ -749,7 +907,7 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
 async fn open_session(
     connection: &mut Connection,
     request: &Request<'_>,
-    resume: Option<&str>,
+    resume: Option<Attach<'_>>,
 ) -> Result<(String, Value), Error> {
     let mcp_servers: Vec<Value> = request
         .mcp_servers
@@ -776,29 +934,64 @@ async fn open_session(
             .to_owned();
         return Ok((session_id, session));
     };
+    if let Attach::Fork(source) = previous {
+        if !connection.forkable {
+            return Err(Error::ResumeUnsupported);
+        }
+        parameters["sessionId"] = json!(source);
+        let forked = match connection
+            .client
+            .call("session/fork", parameters.clone())
+            .await
+        {
+            Err(error @ Error::AuthRequired(_)) => {
+                authenticate(connection, request, error).await?;
+                connection.client.call("session/fork", parameters).await
+            }
+            other => other,
+        };
+        let session = forked.map_err(|error| match error {
+            Error::Protocol(message) => Error::ResumeFailed(message),
+            other => other,
+        })?;
+        let new_id = session
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::ResumeFailed("Missing sessionId in fork result".into()))?
+            .to_owned();
+        connection.client.text.clear();
+        return Ok((new_id, session));
+    }
+    let Attach::Load(previous) = previous else {
+        return Err(Error::ResumeUnsupported);
+    };
     if !connection.resumable {
         return Err(Error::ResumeUnsupported);
     }
     parameters["sessionId"] = json!(previous);
-    let session = match connection
+    let loaded = match connection
         .client
         .call("session/load", parameters.clone())
         .await
     {
         Err(error @ Error::AuthRequired(_)) => {
             authenticate(connection, request, error).await?;
-            connection.client.call("session/load", parameters).await?
+            connection.client.call("session/load", parameters).await
         }
-        other => other?,
+        other => other,
     };
+    let session = loaded.map_err(|error| match error {
+        Error::Protocol(message) => Error::ResumeFailed(message),
+        other => other,
+    })?;
     connection.client.text.clear();
     Ok((previous.to_owned(), session))
 }
 
 async fn execute(
-    request: Request<'_>,
+    mut request: Request<'_>,
     updates: Option<tokio::sync::mpsc::Sender<Value>>,
-    resume: Option<&str>,
+    resume: Option<Attach<'_>>,
 ) -> Result<Response, Error> {
     prepare_npx(&request).await?;
     let deadline = tokio::time::Instant::now() + request.timeout;
@@ -807,7 +1000,7 @@ async fn execute(
         .map_err(|_| Error::Timeout)??;
     let result = tokio::time::timeout_at(
         deadline,
-        converse(&mut connection, &request, updates, resume),
+        converse(&mut connection, &mut request, updates, resume),
     )
     .await;
     let result = match result {
@@ -823,9 +1016,9 @@ async fn execute(
 
 async fn converse(
     connection: &mut Connection,
-    request: &Request<'_>,
+    request: &mut Request<'_>,
     updates: Option<tokio::sync::mpsc::Sender<Value>>,
-    resume: Option<&str>,
+    resume: Option<Attach<'_>>,
 ) -> Result<Response, Error> {
     let (session_id, session) = open_session(connection, request, resume).await?;
     connection.client.session_id = Some(session_id.clone());
@@ -886,9 +1079,10 @@ async fn converse(
         }
     }
     let response = client
-        .call(
+        .call_with(
             "session/prompt",
             json!({"sessionId":session_id,"prompt":[{"type":"text","text":request.prompt}]}),
+            request.steer.as_deref_mut(),
         )
         .await?;
     if response.get("stopReason").and_then(Value::as_str) != Some("end_turn") {
@@ -902,5 +1096,7 @@ async fn converse(
         session_id,
         resumable,
         usage: parse_usage(&response),
+        context: client.context,
+        steering: client.steering,
     })
 }
