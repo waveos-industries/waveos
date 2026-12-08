@@ -474,6 +474,9 @@ fn routes(app: Shared) -> Router {
             "/api/worktrees/{id}",
             axum::routing::delete(files::remove_worktree),
         )
+        .route("/api/runtimes", get(catalog::runtimes))
+        .route("/api/runtimes/{id}/auth", get(catalog::runtime_auth))
+        .route("/api/runtimes/{id}/models", get(catalog::runtime_models))
         .route("/api/config", put(catalog::config))
         .route(
             "/api/agents/{id}",

@@ -73,6 +73,9 @@ wave profile create ID NAME
 wave profile use ID
 wave profile rename ID NAME
 wave profile delete ID
+wave runtime list [--json]
+wave runtime check ID
+wave runtime models ID
 wave extension list|preview|install|update|enable|disable|input|remove ...
 wave marketplace search|info|refresh|sources ...
 wave recover [RUN_ID]
@@ -254,6 +257,7 @@ pub async fn execute(raw: Vec<String>) -> Result<()> {
         "session" => session_command(args, &config, &store).await?,
         "task" => task_command(&root, args, &config, &store, &engine).await?,
         "profile" => profile::run(&store, args).await?,
+        "runtime" => runtime_command(args, &config).await?,
         "extension" => extensions::run(&root, &config, &store, args).await?,
         "marketplace" => marketplace::run(&store, args).await?,
         "plan" => {
@@ -976,6 +980,51 @@ async fn daemon(root: &Path, mut args: Args) -> Result<()> {
             bail!("Daemon did not become ready");
         }
         _ => bail!("Unknown daemon command: {action}"),
+    }
+    Ok(())
+}
+
+async fn runtime_command(mut args: Args, config: &Config) -> Result<()> {
+    let action = args.next()?;
+    match action.as_str() {
+        "list" => {
+            let json = args.flag("json");
+            args.finish()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(wave_core::runtimes::presets())?
+                );
+            } else {
+                for preset in wave_core::runtimes::presets() {
+                    println!(
+                        "{:<10} {:<20} {}",
+                        preset.id,
+                        preset.name,
+                        preset.command.join(" ")
+                    );
+                }
+                for id in config.runtimes.keys() {
+                    println!("{id:<10} {:<20} (config)", "custom");
+                }
+            }
+        }
+        "check" => {
+            let id = args.next()?;
+            args.finish()?;
+            let report = wave_core::runtime_auth::check(config, &id)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Unknown runtime: {id}"))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        "models" => {
+            let id = args.next()?;
+            args.finish()?;
+            let cwd = std::env::current_dir()?;
+            let models = wave_core::runtime_auth::discover_models(config, &id, &cwd).await?;
+            println!("{}", serde_json::to_string_pretty(&models)?);
+        }
+        _ => anyhow::bail!("Unknown runtime command: {action}"),
     }
     Ok(())
 }

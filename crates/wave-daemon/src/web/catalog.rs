@@ -43,6 +43,32 @@ async fn save_config(app: &Shared, config: &Config) -> Result<()> {
     app.notify_change();
     Ok(())
 }
+pub(super) async fn runtimes() -> Json<Value> {
+    Json(json!(wave_core::runtimes::presets()))
+}
+
+pub(super) async fn runtime_auth(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let config = Config::load(&app.root)?;
+    let refresh = query.contains_key("refresh");
+    let report = wave_core::runtime_auth::check_cached(&config, &id, refresh)
+        .await
+        .ok_or_else(|| wave_core::Error::NotFound(format!("Unknown runtime: {id}")))?;
+    Ok(Json(serde_json::to_value(report)?))
+}
+
+pub(super) async fn runtime_models(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let config = Config::load(&app.root)?;
+    let models = wave_core::runtime_auth::discover_models(&config, &id, &app.root).await?;
+    Ok(Json(serde_json::to_value(models)?))
+}
+
 pub(super) async fn config(
     State(app): State<Shared>,
     Json(config): Json<Config>,

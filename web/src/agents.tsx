@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { ArrowUpRight, Bot, Cpu, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react";
-import { api } from "./api";
+import { api, useResource } from "./api";
 import { AsyncForm, Button, ConfirmDialog, Dialog, Field, PageHead, toast } from "./components";
 import { command, instanceAgents, references } from "./model";
-import type { Agent, Model, Snapshot, Tier } from "./types";
+import type { Agent, Model, RuntimePreset, Snapshot, Tier } from "./types";
 import { Instances } from "./instances";
 
 export function allAgents(data: Snapshot): Agent[] {
@@ -28,7 +28,7 @@ export function allAgents(data: Snapshot): Agent[] {
 
 export function ready(model: Model) {
   return model.transport === "acp"
-    ? model.command.length > 0
+    ? model.command.length > 0 || Boolean(model.runtime)
     : Boolean(model.name && model.endpoint && model.input_micros_per_million && model.output_micros_per_million);
 }
 
@@ -114,6 +114,11 @@ export function Agents({ data }: { data: Snapshot }) {
 function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
   const [transport, setTransport] = useState(agent.model.transport);
   const [launch, setLaunch] = useState(JSON.stringify(agent.model.command));
+  const [runtime, setRuntime] = useState(agent.model.runtime ?? "");
+  const presets = useResource<RuntimePreset[]>("runtimes").data ?? [];
+  const selected = presets.find((preset) => preset.id === runtime);
+  const [models, setModels] = useState<{ id: string; name: string; current: boolean }[]>([]);
+  const [discovering, setDiscovering] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const predefined = agent.id === "fast" || agent.id === "deep";
 
@@ -127,7 +132,9 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
             const model: Model = {
               transport,
               name: String(form.get("model") ?? ""),
-              command: transport === "acp" ? command(String(form.get("command"))) : agent.model.command,
+              runtime: transport === "acp" ? runtime : "",
+              command:
+                transport === "acp" ? (runtime ? [] : command(String(form.get("command")))) : agent.model.command,
               endpoint: transport === "openai" ? String(form.get("endpoint")) : agent.model.endpoint,
               api_key_env: String(form.get("api_key_env") ?? agent.model.api_key_env),
               input_micros_per_million:
@@ -196,39 +203,67 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
             <>
               <Field label="Adaptador">
                 <select
-                  defaultValue="custom"
-                  onChange={(event) => {
-                    if (event.target.value === "codex") {
-                      setLaunch(JSON.stringify(["npx", "--yes", "@agentclientprotocol/codex-acp"]));
-                    }
-                    if (event.target.value === "claude") {
-                      setLaunch(JSON.stringify(["npx", "--yes", "@agentclientprotocol/claude-agent-acp"]));
-                    }
-                  }}
+                  value={runtime || "custom"}
+                  onChange={(event) => setRuntime(event.target.value === "custom" ? "" : event.target.value)}
                 >
                   <option value="custom">Comando personalizado</option>
-                  <option value="codex">Codex · adaptador ACP</option>
-                  <option value="claude">Claude Code · adaptador ACP</option>
+                  {presets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </option>
+                  ))}
                 </select>
               </Field>
-              <Field
-                label="Comando do agente"
-                hint="Os modelos prontos usam npx e podem baixar o adaptador. A CLI nativa deve estar instalada e autenticada."
-              >
-                <input
-                  className="mono"
-                  name="command"
-                  required
-                  value={launch}
-                  onChange={(event) => setLaunch(event.target.value)}
-                  placeholder='["/caminho/do/agente-acp"]'
-                />
-              </Field>
+              {selected ? (
+                <Field
+                  label="Execução"
+                  hint={`Faça login uma vez com "${selected.login_hint}". O ambiente do agente é filtrado${
+                    selected.pass_env.length ? `; variáveis repassadas: ${selected.pass_env.join(", ")}` : ""
+                  }.`}
+                >
+                  <input className="mono" readOnly value={JSON.stringify(selected.command)} />
+                </Field>
+              ) : (
+                <Field
+                  label="Comando do agente"
+                  hint="Os modelos prontos usam npx e podem baixar o adaptador. A CLI nativa deve estar instalada e autenticada."
+                >
+                  <input
+                    className="mono"
+                    name="command"
+                    required
+                    value={launch}
+                    onChange={(event) => setLaunch(event.target.value)}
+                    placeholder='["/caminho/do/agente-acp"]'
+                  />
+                </Field>
+              )}
               <Field
                 label="Modelo"
                 hint="Deixe vazio para usar o padrão da CLI. A troca de modelo exige suporte do agente."
               >
-                <input name="model" defaultValue={agent.model.name} />
+                <input name="model" defaultValue={agent.model.name} list="runtime-models" />
+                <datalist id="runtime-models">
+                  {models.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name}
+                    </option>
+                  ))}
+                </datalist>
+                {runtime && (
+                  <Button
+                    disabled={discovering}
+                    onClick={() => {
+                      setDiscovering(true);
+                      api<{ id: string; name: string; current: boolean }[]>(`runtimes/${runtime}/models`)
+                        .then(setModels)
+                        .catch((error) => toast(error instanceof Error ? error.message : "Falha ao listar modelos"))
+                        .finally(() => setDiscovering(false));
+                    }}
+                  >
+                    {discovering ? "Consultando..." : "Listar modelos do agente"}
+                  </Button>
+                )}
               </Field>
             </>
           ) : (
