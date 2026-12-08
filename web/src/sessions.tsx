@@ -7,6 +7,8 @@ import {
   Code2,
   FileCheck2,
   GitBranch,
+  GitFork,
+  History,
   List,
   MessageSquare,
   Pencil,
@@ -17,6 +19,7 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  Undo2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -36,6 +39,7 @@ import {
   toast,
 } from './components';
 import { Markdown } from './markdown';
+import { Runs } from './runs';
 import { activeStates, columns, filtered, stateNames, usd } from './model';
 import type { Detail, Event, Evidence, Priority, Snapshot, Task } from './types';
 
@@ -100,7 +104,7 @@ export function Sessions({
   const [isList, setList] = useState(list);
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [showArchived, setShowArchived] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'attention' | 'active' | 'blocked' | 'done'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'attention' | 'active' | 'blocked' | 'done' | 'parked'>('all');
 
   const doneIds = new Set(data.tasks.filter(t => t.state === 'Done').map(t => t.id));
   const pendingDeps = (task: Task) => task.dependencies.filter(dep => !doneIds.has(dep)).length;
@@ -109,15 +113,18 @@ export function Sessions({
     .filter(task => (showArchived || !task.archived) && (!onlyOpen || task.state !== 'Canceled'))
     .sort(byPriority);
 
+  const visibleTasks = baseTasks.filter(task => !task.parked);
+  const parkedTasks = baseTasks.filter(task => task.parked);
+
   const tasks = isList
-    ? baseTasks.filter(task => {
+    ? (statusFilter === 'parked' ? parkedTasks : visibleTasks).filter(task => {
         if (statusFilter === 'attention') return task.state === 'NeedsYou';
         if (statusFilter === 'active') return activeStates.includes(task.state);
         if (statusFilter === 'blocked') return task.state === 'Planned' && pendingDeps(task) > 0;
         if (statusFilter === 'done') return task.state === 'Done';
         return true;
       })
-    : baseTasks;
+    : visibleTasks;
 
   const listGroups = [
     {
@@ -201,14 +208,15 @@ export function Sessions({
           <div className="task-filter-bar" role="tablist" aria-label="Filtrar por estado">
             {(
               [
-                ['all', `Todas (${baseTasks.length})`],
-                ['attention', `Precisa de você (${baseTasks.filter(t => t.state === 'NeedsYou').length})`],
-                ['active', `Em execução (${baseTasks.filter(t => activeStates.includes(t.state)).length})`],
+                ['all', `Todas (${visibleTasks.length})`],
+                ['attention', `Precisa de você (${visibleTasks.filter(t => t.state === 'NeedsYou').length})`],
+                ['active', `Em execução (${visibleTasks.filter(t => activeStates.includes(t.state)).length})`],
                 [
                   'blocked',
-                  `Bloqueadas (${baseTasks.filter(t => t.state === 'Planned' && pendingDeps(t) > 0).length})`,
+                  `Bloqueadas (${visibleTasks.filter(t => t.state === 'Planned' && pendingDeps(t) > 0).length})`,
                 ],
-                ['done', `Concluídas (${baseTasks.filter(t => t.state === 'Done').length})`],
+                ['done', `Concluídas (${visibleTasks.filter(t => t.state === 'Done').length})`],
+                ['parked', `Depois (${parkedTasks.length})`],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -438,13 +446,14 @@ export function SessionDetail({
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'conversation' | 'evidence' | 'context'>('conversation');
+  const [tab, setTab] = useState<'conversation' | 'evidence' | 'context' | 'runs'>('conversation');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [approve, setApprove] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [rewindSeq, setRewindSeq] = useState<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -470,6 +479,10 @@ export function SessionDetail({
   if (!detail) return error ? <ErrorBox message={error} /> : <Loading />;
   const task = data.tasks.find(item => item.id === id) ?? detail.task;
   const events = transformTimelineEvents(detail.events);
+  const contextUsage = [...detail.events].reverse().find(event => event.kind === 'context_usage')?.payload as
+    | { used: number; size: number; percent: number }
+    | undefined;
+  const canRewind = !activeStates.includes(task.state) && task.state !== 'Canceled';
 
   async function action(name: string) {
     setBusy(true);
@@ -498,15 +511,65 @@ export function SessionDetail({
     }
   }
 
-  async function sendMessage() {
+  async function forkTask() {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const created = await api<Task>(`tasks/${id}/fork`, 'POST', { run: false });
+      toast(`Bifurcada em ${created.id}`, 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function togglePark() {
+    try {
+      await api(`tasks/${id}/park`, 'POST', { parked: !task.parked });
+      toast(task.parked ? 'Tarefa retomada' : 'Tarefa deixada para depois', 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setActionError(message);
+      toast(message, 'error');
+    }
+  }
+
+  async function rewindTo(seq: number) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api(`tasks/${id}/rewind`, 'POST', { seq });
+      setRewindSeq(null);
+      toast('Conversa revertida; os arquivos do workspace não foram alterados', 'attention');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendMessage(mode: 'steer' | 'queue' = 'steer') {
     const text = draft.trim();
     if (!text || sending) return;
+    const running = activeStates.includes(task.state);
     setSending(true);
     setActionError(null);
     try {
-      await api(`tasks/${id}/message`, 'POST', { text, run: true });
+      await api(`tasks/${id}/message`, 'POST', { text, run: true, mode });
       setDraft('');
-      toast('Instrução enviada ao agente', 'success');
+      toast(
+        running
+          ? mode === 'queue'
+            ? 'Mensagem na fila; será enviada quando a execução terminar'
+            : 'Mensagem enviada ao turno em andamento'
+          : 'Instrução enviada ao agente',
+        'success',
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setActionError(message);
@@ -528,6 +591,16 @@ export function SessionDetail({
           <div className="head-actions">
             {(task.state === 'Planned' || task.state === 'NeedsYou') && (
               <Button icon={Pencil} title="Editar tarefa" onClick={() => edit(task)} />
+            )}
+            {!activeStates.includes(task.state) && task.attempts > 0 && (
+              <Button icon={GitFork} title="Bifurcar esta conversa em outra tarefa" disabled={busy} onClick={() => void forkTask()}>
+                Bifurcar
+              </Button>
+            )}
+            {!activeStates.includes(task.state) && (
+              <Button icon={History} title="Tirar do quadro principal" onClick={() => void togglePark()}>
+                {task.parked ? 'Retomar' : 'Depois'}
+              </Button>
             )}
             {task.state === 'Planned' && (
               <Button icon={Play} tone="primary" disabled={busy} onClick={() => void action('run')}>
@@ -553,6 +626,7 @@ export function SessionDetail({
               ['conversation', 'Conversa', MessageSquare],
               ['evidence', 'Evidências', ShieldCheck],
               ['context', 'Contexto', Code2],
+              ['runs', 'Execuções', History],
             ] as const
           ).map(([key, label, Icon]) => (
             <button key={key} className={tab === key ? 'selected' : ''} onClick={() => setTab(key)}>
@@ -582,6 +656,24 @@ export function SessionDetail({
                         <Markdown
                           content={typeof event.payload === 'string' ? event.payload : JSON.stringify(event.payload)}
                         />
+                        {canRewind && (
+                          <div className="inline-actions">
+                            {rewindSeq === event.seq ? (
+                              <>
+                                <Button tone="danger" disabled={busy} onClick={() => void rewindTo(event.seq)}>
+                                  Confirmar (não restaura arquivos)
+                                </Button>
+                                <Button tone="quiet" onClick={() => setRewindSeq(null)}>
+                                  Cancelar
+                                </Button>
+                              </>
+                            ) : (
+                              <Button icon={Undo2} tone="quiet" onClick={() => setRewindSeq(event.seq)}>
+                                Voltar até aqui
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </article>
                   ) : event.kind === 'tool_activity' ? (
@@ -680,6 +772,12 @@ export function SessionDetail({
           </div>
         )}
 
+        {tab === 'runs' && (
+          <div className="timeline">
+            <Runs taskId={id} agents={data.agents} />
+          </div>
+        )}
+
         {tab === 'conversation' && task.state !== 'Canceled' && (
           <div className="session-composer-wrap">
             <div className="session-composer">
@@ -688,10 +786,10 @@ export function SessionDetail({
                 aria-label="Enviar instrução para o agente"
                 placeholder={
                   activeStates.includes(task.state)
-                    ? 'Agente em execução… aguarde ou clique em Parar para enviar outra instrução.'
+                    ? 'Agente em execução… envie para guiar o turno atual ou enfileire para depois.'
                     : 'Envie uma nova instrução ou ajuste para continuar nesta sessão… (⌘↵ para enviar)'
                 }
-                disabled={sending || activeStates.includes(task.state)}
+                disabled={sending}
                 value={draft}
                 onChange={event => setDraft(event.target.value)}
                 onKeyDown={event => {
@@ -712,10 +810,15 @@ export function SessionDetail({
                       Nova tarefa
                     </Button>
                   )}
+                  {activeStates.includes(task.state) && (
+                    <Button tone="quiet" disabled={sending || !draft.trim()} onClick={() => void sendMessage('queue')}>
+                      Enfileirar
+                    </Button>
+                  )}
                   <Button
                     icon={Send}
                     tone="primary"
-                    disabled={sending || activeStates.includes(task.state) || !draft.trim()}
+                    disabled={sending || !draft.trim()}
                     onClick={() => void sendMessage()}
                   >
                     {sending ? 'Enviando…' : 'Enviar'}
@@ -749,6 +852,21 @@ export function SessionDetail({
             <GitBranch size={13} />
             {task.mode || data.config.workspace.default_mode}
           </dd>
+          {contextUsage && (
+            <>
+              <dt>Contexto</dt>
+              <dd>
+                {contextUsage.percent}% ({contextUsage.used.toLocaleString('pt-BR')} /{' '}
+                {contextUsage.size.toLocaleString('pt-BR')})
+              </dd>
+            </>
+          )}
+          {task.forked_from && (
+            <>
+              <dt>Bifurcada de</dt>
+              <dd>{task.forked_from}</dd>
+            </>
+          )}
           <dt>Tentativas</dt>
           <dd>
             {task.attempts} / {data.config.policy.max_attempts}
