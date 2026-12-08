@@ -436,16 +436,18 @@ impl LoopService {
                 ));
             }
             let prompt = format!("{REVIEW_INSTRUCTIONS}\n\n{prompt}");
-            let launch = self.config.launch(&agent.model);
+            let mut launch = self.config.launch(&agent.model);
+            launch.prepare(&self.root.join(".waveos/runtime").join(&run.id))?;
             wave_acp::run(wave_acp::Request {
                 command: &launch.command,
                 cwd: &workspace,
                 prompt: &prompt,
-                model: &agent.model.name,
+                model: &launch.model,
                 approved_tools: &[],
                 mcp_servers: &[],
                 timeout,
                 output_limit: self.config.policy.output_bytes,
+                prefer_read_only: true,
                 launch: launch.as_acp(),
             })
             .await

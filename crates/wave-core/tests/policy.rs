@@ -218,3 +218,112 @@ fn builtin_runtime_presets_resolve_by_id_and_alias_and_can_be_overridden() {
             .all(|preset| !preset.command.is_empty())
     );
 }
+
+#[test]
+fn model_flag_runtimes_pass_the_model_as_a_launch_argument() {
+    use wave_core::config::Config;
+    let config: Config =
+        toml::from_str("[models.deep]\nruntime = \"cursor\"\nname = \"gpt-5\"\n").unwrap();
+    config.validate().unwrap();
+    let launch = config.launch(&config.models.deep);
+    assert_eq!(
+        launch.command,
+        vec![
+            "cursor-agent".to_string(),
+            "--model".to_string(),
+            "gpt-5".to_string(),
+            "acp".to_string()
+        ]
+    );
+    assert!(launch.model.is_empty());
+
+    let unnamed: Config = toml::from_str("[models.deep]\nruntime = \"cursor\"\n").unwrap();
+    let launch = unnamed.launch(&unnamed.models.deep);
+    assert_eq!(
+        launch.command,
+        vec!["cursor-agent".to_string(), "acp".to_string()]
+    );
+
+    let gemini: Config =
+        toml::from_str("[models.deep]\nruntime = \"gemini\"\nname = \"pro\"\n").unwrap();
+    let launch = gemini.launch(&gemini.models.deep);
+    assert_eq!(launch.model, "pro");
+    assert_eq!(
+        launch.command,
+        vec!["gemini".to_string(), "--acp".to_string()]
+    );
+
+    let duplicated: Config = toml::from_str(
+        "[runtimes.c]\ncommand = [\"cursor-agent\", \"--model\", \"x\", \"acp\"]\nmodel_flag = \"--model\"\n",
+    )
+    .unwrap();
+    assert!(duplicated.validate().is_err());
+}
+
+#[test]
+fn gateway_presets_materialize_pi_settings_without_writing_the_key() {
+    use wave_core::config::Config;
+    let config: Config = toml::from_str(
+        "[models.fast]\nruntime = \"openrouter\"\n\n[models.deep]\nruntime = \"xai\"\nname = \"grok-4\"\n",
+    )
+    .unwrap();
+    config.validate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    let mut fast = config.launch(&config.models.fast);
+    assert!(fast.model.is_empty());
+    assert_eq!(fast.command[0], "npx");
+    assert!(fast.pass_env.contains(&"OPENROUTER_API_KEY".to_string()));
+    fast.prepare(dir.path()).unwrap();
+    let pi_dir = dir.path().join("pi");
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(pi_dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["defaultProvider"], "openrouter");
+    assert_eq!(settings["defaultModel"], "openai/gpt-5.4");
+    let models = std::fs::read_to_string(pi_dir.join("models.json")).unwrap();
+    assert!(models.contains("$OPENROUTER_API_KEY"), "{models}");
+    assert!(
+        fast.env.iter().any(
+            |(name, value)| name == "PI_CODING_AGENT_DIR" && value == &pi_dir.to_string_lossy()
+        )
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&pi_dir), 0o700);
+        assert_eq!(mode(&pi_dir.join("models.json")), 0o600);
+    }
+
+    let other = tempfile::tempdir().unwrap();
+    let mut deep = config.launch(&config.models.deep);
+    deep.prepare(other.path()).unwrap();
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(other.path().join("pi/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings["defaultProvider"], "xai");
+    assert_eq!(settings["defaultModel"], "grok-4");
+
+    let custom: Config = toml::from_str(
+        "[runtimes.local]\ncommand = [\"npx\", \"--yes\", \"pi-acp\"]\nharness = \"pi\"\nprovider = \"ollama\"\nbase_url = \"http://localhost:11434/v1\"\napi = \"openai-completions\"\n\n[models.deep]\nruntime = \"local\"\n",
+    )
+    .unwrap();
+    custom.validate().unwrap();
+    let mut launch = custom.launch(&custom.models.deep);
+    assert!(launch.prepare(dir.path()).is_err());
+
+    let missing_provider: Config =
+        toml::from_str("[runtimes.bad]\ncommand = [\"pi-acp\"]\nharness = \"pi\"\n").unwrap();
+    assert!(missing_provider.validate().is_err());
+}
+
+#[test]
+fn antigravity_preset_authenticates_over_acp_and_has_a_platform_command() {
+    use wave_core::config::Config;
+    let config: Config = toml::from_str("[models.deep]\nruntime = \"agy\"\n").unwrap();
+    config.validate().unwrap();
+    let launch = config.launch(&config.models.deep);
+    assert!(launch.command[0].starts_with("agy_acp_server"));
+    assert_eq!(launch.auth_method.as_deref(), Some("oauth-personal"));
+}

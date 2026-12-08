@@ -222,7 +222,54 @@ pub struct Request<'a> {
     pub mcp_servers: &'a [McpServer],
     pub timeout: Duration,
     pub output_limit: usize,
+    pub prefer_read_only: bool,
     pub launch: Launch<'a>,
+}
+
+const READ_ONLY_MODES: [&str; 4] = ["read-only", "readonly", "plan", "ask"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModeChoice {
+    Mode(String),
+    ConfigOption { config_id: String, value: String },
+}
+
+pub fn choose_read_only_mode(session: &Value) -> Option<ModeChoice> {
+    if let Some(modes) = session
+        .pointer("/modes/availableModes")
+        .and_then(Value::as_array)
+    {
+        for wanted in READ_ONLY_MODES {
+            if let Some(id) = modes
+                .iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str))
+                .find(|id| id.eq_ignore_ascii_case(wanted))
+            {
+                return Some(ModeChoice::Mode(id.to_owned()));
+            }
+        }
+    }
+    let option = session
+        .get("configOptions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|o| o.get("category").and_then(Value::as_str) == Some("mode"))?;
+    let config_id = option.get("id").and_then(Value::as_str)?;
+    let mut values = Vec::new();
+    collect_options(
+        option.get("options").and_then(Value::as_array)?,
+        None,
+        &mut values,
+    );
+    READ_ONLY_MODES.iter().find_map(|wanted| {
+        values
+            .iter()
+            .find(|v| v.id.eq_ignore_ascii_case(wanted))
+            .map(|v| ModeChoice::ConfigOption {
+                config_id: config_id.to_owned(),
+                value: v.id.clone(),
+            })
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -785,6 +832,27 @@ async fn converse(
     connection.client.updates = updates;
     let resumable = connection.resumable;
     let client = &mut connection.client;
+    if request.prefer_read_only {
+        match choose_read_only_mode(&session) {
+            Some(ModeChoice::Mode(mode_id)) => {
+                client
+                    .call(
+                        "session/set_mode",
+                        json!({"sessionId":session_id,"modeId":mode_id}),
+                    )
+                    .await?;
+            }
+            Some(ModeChoice::ConfigOption { config_id, value }) => {
+                client
+                    .call(
+                        "session/set_config_option",
+                        json!({"sessionId":session_id,"configId":config_id,"value":value}),
+                    )
+                    .await?;
+            }
+            None => {}
+        }
+    }
     if !request.model.is_empty() {
         let option = session
             .get("configOptions")

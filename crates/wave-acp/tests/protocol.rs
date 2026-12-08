@@ -32,6 +32,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -66,6 +67,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     };
     let error = run(request(&[])).await.err().unwrap();
@@ -123,6 +125,7 @@ for line in sys.stdin:
         mcp_servers: &servers,
         timeout: Duration::from_secs(5),
         output_limit: 4000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -172,6 +175,7 @@ for line in sys.stdin:
             mcp_servers: &[],
             timeout: Duration::from_secs(20),
             output_limit: 10_000,
+            prefer_read_only: false,
             launch: Launch::INHERIT,
         },
         sender,
@@ -222,6 +226,7 @@ async fn native_resume_requires_the_advertised_capability() {
             mcp_servers: &[],
             timeout: Duration::from_secs(5),
             output_limit: 1000,
+            prefer_read_only: false,
             launch: Launch::INHERIT,
         };
         let result = wave_acp::resume(request, "old").await;
@@ -293,6 +298,7 @@ async fn agent_stderr_is_reported_when_it_exits_before_answering() {
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -332,6 +338,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch {
             env_policy: EnvPolicy::Filtered,
             env: &env,
@@ -379,6 +386,7 @@ async fn authenticates_with_the_configured_method_and_reports_usage() {
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch {
             env_policy: wave_acp::EnvPolicy::Inherit,
             env: &[],
@@ -435,6 +443,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_millis(800),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -500,6 +509,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -520,6 +530,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -585,6 +596,7 @@ for line in sys.stdin:
         mcp_servers: &[],
         timeout: Duration::from_secs(5),
         output_limit: 1000,
+        prefer_read_only: false,
         launch: Launch::INHERIT,
     })
     .await
@@ -594,4 +606,78 @@ for line in sys.stdin:
         vec!["fast", "deep"]
     );
     assert!(models[0].current);
+}
+
+#[test]
+fn chooses_a_read_only_mode_from_modes_or_config_options() {
+    use wave_acp::{ModeChoice, choose_read_only_mode};
+    let modes = serde_json::json!({
+        "sessionId": "s1",
+        "modes": {"availableModes": [{"id": "default"}, {"id": "Plan"}, {"id": "read-only"}]}
+    });
+    assert_eq!(
+        choose_read_only_mode(&modes),
+        Some(ModeChoice::Mode("read-only".into()))
+    );
+    let config = serde_json::json!({
+        "sessionId": "s1",
+        "configOptions": [{"id": "approval", "category": "mode", "options": [
+            {"value": "auto", "name": "Auto"}, {"value": "ask", "name": "Ask"}
+        ]}]
+    });
+    assert_eq!(
+        choose_read_only_mode(&config),
+        Some(ModeChoice::ConfigOption {
+            config_id: "approval".into(),
+            value: "ask".into()
+        })
+    );
+    let none =
+        serde_json::json!({"sessionId": "s1", "modes": {"availableModes": [{"id": "auto"}]}});
+    assert_eq!(choose_read_only_mode(&none), None);
+    assert_eq!(
+        choose_read_only_mode(&serde_json::json!({"sessionId": "s1"})),
+        None
+    );
+}
+
+#[tokio::test]
+async fn read_only_preference_sets_the_mode_only_when_requested_and_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("modes.txt");
+    let script = dir.path().join("modes.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import sys,json
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={{'protocolVersion':1}}
+ elif m=='session/new':v={{'sessionId':'s1','modes':{{'availableModes':[{{'id':'auto'}},{{'id':'plan'}}]}}}}
+ elif m=='session/set_mode':
+  open({seen:?},'a').write(r['params']['modeId']+';');v={{}}
+ elif m=='session/prompt':v={{'stopReason':'end_turn'}}
+ else:v={{}}
+ if 'id' in r:print(json.dumps({{'jsonrpc':'2.0','id':r['id'],'result':v}}),flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let request = |prefer_read_only| Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        prefer_read_only,
+        launch: Launch::INHERIT,
+    };
+    run(request(false)).await.unwrap();
+    assert!(!seen.exists());
+    run(request(true)).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "plan;");
 }

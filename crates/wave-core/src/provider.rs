@@ -29,7 +29,7 @@ pub struct ApiResponse {
     pub tokens: u64,
 }
 
-fn priced(tokens: u64, price: u64) -> Result<u64> {
+pub(crate) fn priced(tokens: u64, price: u64) -> Result<u64> {
     tokens
         .checked_mul(price)
         .and_then(|n| n.checked_add(999_999))

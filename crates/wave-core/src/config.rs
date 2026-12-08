@@ -61,20 +61,37 @@ pub enum EnvPolicy {
     Filtered,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Harness {
+    #[default]
+    Direct,
+    Pi,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Runtime {
+    pub harness: Harness,
+    pub provider: Option<String>,
+    pub default_model: Option<String>,
+    pub api_key_env: Option<String>,
+    pub base_url: Option<String>,
+    pub api: Option<String>,
     pub command: Vec<String>,
     pub env_policy: EnvPolicy,
     pub env: BTreeMap<String, String>,
     pub pass_env: Vec<String>,
     pub auth_method: Option<String>,
     pub auth_status: Vec<String>,
+    pub model_flag: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ResolvedLaunch {
+    pub pi: Option<crate::runtimes::PiSettings>,
     pub command: Vec<String>,
+    pub model: String,
     pub env_policy: EnvPolicy,
     pub env: Vec<(String, String)>,
     pub pass_env: Vec<String>,
@@ -82,6 +99,19 @@ pub struct ResolvedLaunch {
 }
 
 impl ResolvedLaunch {
+    pub fn prepare(&mut self, base: &Path) -> Result<()> {
+        let Some(pi) = &self.pi else {
+            return Ok(());
+        };
+        let directory = base.join("pi");
+        crate::runtimes::write_pi_runtime(&directory, pi)?;
+        self.env.push((
+            "PI_CODING_AGENT_DIR".into(),
+            directory.to_string_lossy().into_owned(),
+        ));
+        Ok(())
+    }
+
     pub fn as_acp(&self) -> wave_acp::Launch<'_> {
         wave_acp::Launch {
             env_policy: match self.env_policy {
@@ -166,6 +196,22 @@ impl Config {
                     "Runtime requires a non-empty id and command".into(),
                 ));
             }
+            if runtime.harness == Harness::Pi
+                && runtime.provider.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(Error::Invalid(format!(
+                    "Runtime {id} uses the pi harness and needs a provider"
+                )));
+            }
+            if let Some(flag) = &runtime.model_flag
+                && runtime.command.iter().any(|part| {
+                    part == flag || part == "-m" || part.starts_with(&format!("{flag}="))
+                })
+            {
+                return Err(Error::Invalid(format!(
+                    "Runtime {id} already sets a model in its command; remove it or drop model_flag"
+                )));
+            }
         }
         for model in [&self.models.fast, &self.models.deep] {
             if !model.runtime.is_empty() {
@@ -198,19 +244,49 @@ impl Config {
     }
     pub fn launch(&self, model: &Model) -> ResolvedLaunch {
         match self.resolve_runtime(&model.runtime) {
-            Some(runtime) if !model.runtime.is_empty() => ResolvedLaunch {
-                command: runtime.command,
-                env_policy: runtime.env_policy,
-                env: runtime
-                    .env
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-                pass_env: runtime.pass_env,
-                auth_method: runtime.auth_method,
-            },
+            Some(runtime) if !model.runtime.is_empty() => {
+                let mut command = runtime.command;
+                let mut selected = model.name.clone();
+                let pi = (runtime.harness == Harness::Pi).then(|| {
+                    let chosen = if model.name.is_empty() {
+                        runtime.default_model.clone().unwrap_or_default()
+                    } else {
+                        model.name.clone()
+                    };
+                    selected.clear();
+                    crate::runtimes::PiSettings {
+                        provider: runtime.provider.clone().unwrap_or_default(),
+                        model: chosen,
+                        api_key_env: runtime.api_key_env.clone(),
+                        base_url: runtime.base_url.clone(),
+                        api: runtime.api.clone(),
+                    }
+                });
+                if let Some(flag) = runtime.model_flag.as_deref()
+                    && !model.name.is_empty()
+                    && !command.is_empty()
+                {
+                    command.splice(1..1, [flag.to_owned(), model.name.clone()]);
+                    selected.clear();
+                }
+                ResolvedLaunch {
+                    pi,
+                    command,
+                    model: selected,
+                    env_policy: runtime.env_policy,
+                    env: runtime
+                        .env
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect(),
+                    pass_env: runtime.pass_env,
+                    auth_method: runtime.auth_method,
+                }
+            }
             _ => ResolvedLaunch {
+                pi: None,
                 command: model.command.clone(),
+                model: model.name.clone(),
                 env_policy: EnvPolicy::Inherit,
                 env: Vec::new(),
                 pass_env: Vec::new(),

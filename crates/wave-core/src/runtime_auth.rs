@@ -285,6 +285,7 @@ pub async fn discover_models(
         mcp_servers: &[],
         timeout: Duration::from_secs(60),
         output_limit: OUTPUT_LIMIT,
+        prefer_read_only: false,
         launch,
     })
     .await

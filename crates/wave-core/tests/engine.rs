@@ -68,6 +68,8 @@ for line in sys.stdin:
     let engine = Engine::new(dir.path().to_owned(), config, store.clone());
     engine.run("TASK-1").await.unwrap();
     assert_eq!(store.get("TASK-1").await.unwrap().state, State::Done);
+    let charged = store.get("TASK-1").await.unwrap();
+    assert_eq!((charged.used_tokens, charged.spent_micros), (0, 0));
     assert_eq!(
         store
             .events("TASK-1")
@@ -424,5 +426,74 @@ for line in sys.stdin:
         (0..=300)
             .map(|n| format!("chunk-{n:04};"))
             .collect::<String>()
+    );
+}
+
+const USAGE_AGENT: &str = r#"import sys,json,time
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':v={'protocolVersion':1}
+ elif m=='session/new':v={'sessionId':'s1'}
+ elif m=='session/prompt':
+  open('result.txt','w').write(str(time.time_ns()))
+  v={'stopReason':'end_turn','usage':{'inputTokens':100,'outputTokens':50}}
+ else:v={}
+ if 'id' in r:print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':v}),flush=True)
+"#;
+
+fn usage_config(script: &std::path::Path) -> Config {
+    let mut config = Config::default();
+    config.policy.strict_budget = false;
+    config.policy.require_red = false;
+    config.models.deep.command = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    config.models.deep.input_micros_per_million = 1_000_000;
+    config.models.deep.output_micros_per_million = 2_000_000;
+    config
+}
+
+#[tokio::test]
+async fn reported_acp_usage_is_charged_to_the_task() {
+    let dir = repo();
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("agent.py");
+    std::fs::write(&script, USAGE_AGENT).unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let mut task = Task::new("TASK-1".into(), "implement result".into(), 1000, 1000);
+    task.verify = vec!["true".into()];
+    store.insert(&task).await.unwrap();
+    Engine::new(dir.path().to_owned(), usage_config(&script), store.clone())
+        .run("TASK-1")
+        .await
+        .unwrap();
+    let task = store.get("TASK-1").await.unwrap();
+    assert_eq!(task.state, State::Done);
+    assert_eq!(task.used_tokens, 150);
+    assert_eq!(task.spent_micros, 200);
+    let events = store.events("TASK-1").await.unwrap();
+    let session = events
+        .iter()
+        .find(|event| event["kind"] == "acp_session")
+        .unwrap();
+    assert_eq!(session["payload"]["accounting"], "reported");
+}
+
+#[tokio::test]
+async fn exhausted_token_budget_stops_acp_retries() {
+    let dir = repo();
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("agent.py");
+    std::fs::write(&script, USAGE_AGENT).unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let mut task = Task::new("TASK-1".into(), "implement result".into(), 1000, 120);
+    task.verify = vec!["false".into()];
+    store.insert(&task).await.unwrap();
+    let engine = Engine::new(dir.path().to_owned(), usage_config(&script), store.clone());
+    let outcome = engine.run("TASK-1").await;
+    let task = store.get("TASK-1").await.unwrap();
+    assert_eq!(task.used_tokens, 150);
+    assert_ne!(task.state, State::Done);
+    assert!(
+        outcome.is_err() || task.state == State::NeedsYou,
+        "{outcome:?}"
     );
 }

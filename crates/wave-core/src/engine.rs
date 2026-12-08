@@ -312,31 +312,53 @@ impl Engine {
                 if let Some(hosted) = &hosted_mcp {
                     session_mcps.push(hosted.mcp_server());
                 }
-                let launch = self.config.launch(&model);
-                match self
+                let mut launch = self.config.launch(&model);
+                launch.prepare(&self.root.join(".waveos/runtime").join(id))?;
+                self.store.reserve(id, 0, 1).await?;
+                let streamed = self
                     .acp_stream(
                         id,
                         wave_acp::Request {
                             command: &launch.command,
                             cwd: &workspace.path,
                             prompt: &prompt,
-                            model: &model.name,
+                            model: &launch.model,
                             approved_tools: &approved,
                             mcp_servers: &session_mcps,
                             timeout,
                             output_limit: self.config.policy.output_bytes,
+                            prefer_read_only: false,
                             launch: launch.as_acp(),
                         },
                         redactor,
                     )
-                    .await
-                {
+                    .await;
+                let (spent_micros, spent_tokens, accounting) = match &streamed {
+                    Ok(response) => match response.usage {
+                        Some(usage) => (
+                            crate::provider::priced(
+                                usage.input_tokens,
+                                model.input_micros_per_million,
+                            )?
+                            .saturating_add(crate::provider::priced(
+                                usage.output_tokens,
+                                model.output_micros_per_million,
+                            )?),
+                            usage.input_tokens.saturating_add(usage.output_tokens),
+                            "reported",
+                        ),
+                        None => (0, 0, "unavailable"),
+                    },
+                    Err(_) => (0, 0, "unavailable"),
+                };
+                self.store.settle(id, spent_micros, spent_tokens).await?;
+                match streamed {
                     Ok(response) => {
                         provider_session = Some(ProviderSession {
                             id: response.session_id.clone(),
                             resumable: response.resumable,
                         });
-                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":"unavailable_advisory_only","usage":response.usage.map(|usage| serde_json::json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens})),"mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
+                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":accounting,"usage":response.usage.map(|usage| serde_json::json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens})),"mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
                     Err(AcpStreamError::Agent(wave_acp::Error::Permission { hash, title })) => {
