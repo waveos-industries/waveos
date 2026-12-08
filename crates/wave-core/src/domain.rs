@@ -122,6 +122,12 @@ pub struct Task {
     pub workspace_key: Option<String>,
     #[serde(default)]
     pub priority: Priority,
+    #[serde(default)]
+    pub follow_up: Option<String>,
+    #[serde(default)]
+    pub forked_from: Option<String>,
+    #[serde(default)]
+    pub parked: bool,
 }
 
 impl Task {
@@ -151,6 +157,9 @@ impl Task {
             permission_pending: None,
             workspace_key: None,
             priority: Priority::Medium,
+            follow_up: None,
+            forked_from: None,
+            parked: false,
         }
     }
 }

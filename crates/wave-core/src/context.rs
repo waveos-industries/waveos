@@ -99,6 +99,79 @@ pub fn task_pack(
     task_pack_in(root, root, task, max_bytes, redactor)
 }
 
+pub struct PackDocument {
+    pub name: String,
+    pub content: String,
+    pub signature: String,
+}
+
+pub struct PackParts {
+    pub header: String,
+    pub documents: Vec<PackDocument>,
+}
+
+impl PackParts {
+    pub fn render(&self) -> String {
+        let mut pack = self.header.clone();
+        for document in &self.documents {
+            pack.push_str(&document.content);
+        }
+        pack
+    }
+
+    pub fn signatures(&self) -> std::collections::BTreeMap<String, String> {
+        self.documents
+            .iter()
+            .map(|document| (document.name.clone(), document.signature.clone()))
+            .collect()
+    }
+
+    pub fn changed_documents(
+        &self,
+        previous: &std::collections::BTreeMap<String, String>,
+    ) -> String {
+        self.documents
+            .iter()
+            .filter(|document| previous.get(&document.name) != Some(&document.signature))
+            .map(|document| document.content.as_str())
+            .collect()
+    }
+
+    pub fn render_changed(
+        &self,
+        previous: &std::collections::BTreeMap<String, String>,
+    ) -> (String, usize) {
+        let mut pack = self.header.clone();
+        let mut unchanged = 0;
+        for document in &self.documents {
+            if previous.get(&document.name) == Some(&document.signature) {
+                unchanged += 1;
+            } else {
+                pack.push_str(&document.content);
+            }
+        }
+        if unchanged > 0 {
+            pack.push_str(&format!(
+                "\n{unchanged} context document(s) unchanged since the previous turn\n"
+            ));
+        }
+        (pack, unchanged)
+    }
+}
+
+fn document_part(name: &str, label: String, body: &str) -> PackDocument {
+    use sha2::{Digest, Sha256};
+    let signature = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    PackDocument {
+        name: name.to_owned(),
+        content: format!("\n{label}\n{body}"),
+        signature,
+    }
+}
+
 pub fn task_pack_in(
     root: &Path,
     workspace: &Path,
@@ -106,7 +179,18 @@ pub fn task_pack_in(
     max_bytes: usize,
     redactor: &Redactor,
 ) -> Result<String> {
-    let mut pack = format!("Task: {}\n{}\n\n", task.id, task.prompt);
+    Ok(task_pack_parts_in(root, workspace, task, max_bytes, redactor)?.render())
+}
+
+pub fn task_pack_parts_in(
+    root: &Path,
+    workspace: &Path,
+    task: &crate::domain::Task,
+    max_bytes: usize,
+    redactor: &Redactor,
+) -> Result<PackParts> {
+    let header = format!("Task: {}\n{}\n\n", task.id, task.prompt);
+    let mut documents = Vec::new();
     for name in ["AGENTS.md", ".waveos/spec.md"] {
         if root.join(name).exists() {
             let document = std::fs::read_to_string(project_file(root, Path::new(name))?)?;
@@ -115,7 +199,7 @@ pub fn task_pack_in(
             } else {
                 document
             };
-            pack.push_str(&format!("\n{name}\n{content}"));
+            documents.push(document_part(name, name.to_owned(), &content));
         } else if name.ends_with("spec.md") && !task.sections.is_empty() {
             return Err(Error::Invalid(
                 "Task references sections but .waveos/spec.md is missing".into(),
@@ -138,12 +222,46 @@ pub fn task_pack_in(
                 "Context contains a configured secret; remove it before continuing".into(),
             ));
         }
-        pack.push_str(&format!("\nContext file {file}\n{document}"));
+        documents.push(document_part(
+            file,
+            format!("Context file {file}"),
+            &document,
+        ));
     }
-    if pack.len() > max_bytes {
+    let parts = PackParts { header, documents };
+    if parts.render().len() > max_bytes {
         return Err(Error::Invalid(
             "Required context exceeds configured limit; narrow the task".into(),
         ));
     }
-    Ok(pack)
+    Ok(parts)
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "Fixture setup errors must fail the test"
+)]
+mod pack_tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_documents_are_omitted_from_a_follow_up_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
+        let task = crate::domain::Task::new("TASK-1".into(), "do it".into(), 1, 1);
+        let redactor = Redactor::from_env([]);
+        let parts = task_pack_parts_in(dir.path(), dir.path(), &task, 10_000, &redactor).unwrap();
+        let (same, unchanged) = parts.render_changed(&parts.signatures());
+        assert_eq!(unchanged, 1);
+        assert!(!same.contains("rules"));
+        let (full, none) = parts.render_changed(&Default::default());
+        assert_eq!(none, 0);
+        assert_eq!(full, parts.render());
+        std::fs::write(dir.path().join("AGENTS.md"), "new rules").unwrap();
+        let changed = task_pack_parts_in(dir.path(), dir.path(), &task, 10_000, &redactor).unwrap();
+        let (delta, unchanged) = changed.render_changed(&parts.signatures());
+        assert_eq!(unchanged, 0);
+        assert!(delta.contains("new rules"));
+    }
 }

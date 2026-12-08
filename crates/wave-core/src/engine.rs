@@ -4,7 +4,7 @@ use crate::{
     clock::{Clock, SystemClock},
     config::{Config, Transport},
     connections::ConnectionService,
-    context::{compact, task_pack_in},
+    context::{compact, task_pack_parts_in},
     delegation::DelegationService,
     domain::{Evidence, State, Task},
     process::run_command,
@@ -33,6 +33,8 @@ pub struct Engine {
     timing: Timing,
     activity: Activity,
 }
+
+const CAPACITY_REMINDER: &str = "Context is nearing capacity. Preserve durable facts, current work, and the next concrete step in files or notes before the agent compacts.\n\n";
 
 impl Engine {
     pub fn new(root: PathBuf, config: Config, store: Store) -> Self {
@@ -235,6 +237,63 @@ impl Engine {
         let initial_fingerprint = workspace.fingerprint().await?;
         self.store.transition(id, State::InProgress, None).await?;
         let mut feedback = String::new();
+        let mut resumable_session: Option<String> = None;
+        let mut remind_capacity = false;
+        let mut pending_follow_up = task.follow_up.clone();
+        let mut previous_signatures = std::collections::BTreeMap::<String, String>::new();
+        if pending_follow_up.is_some()
+            && model.transport == Transport::Acp
+            && self.config.policy.native_resume
+            && let Some(native) = sessions.latest_native(id).await?
+        {
+            let same_workspace =
+                native.workspace.as_deref() == Some(workspace.path.to_string_lossy().as_ref());
+            let same_model = native
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.get("model"))
+                == serde_json::to_value(&model).ok().as_ref();
+            if same_workspace && same_model {
+                resumable_session = Some(native.provider_session_id);
+                for event in self.store.events(id).await?.iter().rev() {
+                    if event["kind"] == "context_signature" {
+                        if let Ok(map) =
+                            serde_json::from_value(event["payload"]["documents"].clone())
+                        {
+                            previous_signatures = map;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let mut fork_source: Option<String> = None;
+        let mut parent_session: Option<String> = None;
+        let forked_parent = task.forked_from.clone();
+        if let Some(parent_id) = &forked_parent
+            && resumable_session.is_none()
+            && model.transport == Transport::Acp
+            && self.config.policy.native_resume
+            && let Some(native) = sessions.latest_native(parent_id).await?
+            && native
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.get("model"))
+                == serde_json::to_value(&model).ok().as_ref()
+        {
+            fork_source = Some(native.provider_session_id);
+            parent_session = Some(native.session_id);
+            for event in self.store.events(parent_id).await?.iter().rev() {
+                if event["kind"] == "context_signature" {
+                    if let Ok(map) = serde_json::from_value(event["payload"]["documents"].clone()) {
+                        previous_signatures = map;
+                    }
+                    break;
+                }
+            }
+        }
+        let mut replay_sent = false;
+        let mut signatures_recorded = false;
         loop {
             task = self.store.get(id).await?;
             if task.attempts >= max_attempts {
@@ -243,6 +302,7 @@ impl Engine {
                 ));
             }
             task.attempts += 1;
+            task.follow_up = None;
             let approved = std::mem::take(&mut task.approved_tools);
             task.permission_pending = None;
             self.store.save(&task).await?;
@@ -272,17 +332,31 @@ impl Engine {
             if let Some(agent) = &agent {
                 restrict(&mut extensions, agent, &exposure.bound);
             }
-            let pack = task_pack_in(
+            let parts = task_pack_parts_in(
                 &self.root,
                 &workspace.path,
                 &task,
                 self.config.policy.context_bytes,
                 redactor,
             )?;
+            let pack = parts.render();
+            if !signatures_recorded {
+                signatures_recorded = true;
+                self.store
+                    .record(
+                        id,
+                        "context_signature",
+                        &serde_json::json!({"documents": parts.signatures()}),
+                    )
+                    .await?;
+            }
             let skills_prompt = pinned_skills
                 .get_or_insert_with(|| extensions.skills_prompt())
                 .clone();
             let session = sessions.ensure(run_id).await?;
+            if let Some(parent) = parent_session.take() {
+                sessions.link_lineage(&session.id, &parent).await?;
+            }
             let handoff = crate::handoff::deliver(&self.store, id, &session.id)
                 .await?
                 .map_or_else(String::new, |context| format!("\n{context}\n"));
@@ -296,8 +370,55 @@ impl Engine {
                 ));
             }
             let timeout = Duration::from_secs(timeout_secs);
+            let resume_candidate =
+                if model.transport == Transport::Acp && self.config.policy.native_resume {
+                    resumable_session.clone()
+                } else {
+                    None
+                };
+            let fork_candidate = if resume_candidate.is_none() {
+                fork_source.take()
+            } else {
+                None
+            };
+            let resume_prompt = match pending_follow_up.take() {
+                Some(text) => format!(
+                    "Follow-up from the user:\n{text}\n{}",
+                    parts.changed_documents(&previous_signatures)
+                ),
+                None => format!(
+                    "Verification failed on the previous attempt. Fix the problem and make sure the verification passes.\nVerification command: {:?}\nOutput:\n{feedback}",
+                    task.verify
+                ),
+            };
+            let reminder = if std::mem::take(&mut remind_capacity) {
+                CAPACITY_REMINDER
+            } else {
+                ""
+            };
+            let mut prompt = format!("{reminder}{prompt}");
+            let resume_prompt = format!("{reminder}{resume_prompt}");
+            if let Some(parent_id) = &forked_parent
+                && !replay_sent
+                && resume_candidate.is_none()
+                && fork_candidate.is_none()
+            {
+                replay_sent = true;
+                let replay = crate::fork::replay(
+                    &self.store,
+                    parent_id,
+                    crate::fork::MAX_REPLAY_BYTES.min(self.config.policy.context_bytes / 2),
+                )
+                .await?;
+                prompt = format!("{}{prompt}", redactor.redact(&replay));
+            }
+            let sent_prompt = if resume_candidate.is_some() || fork_candidate.is_some() {
+                &resume_prompt
+            } else {
+                &prompt
+            };
             let turn = sessions
-                .prompt(&session.id, TurnInput::new(redactor.redact(&prompt)))
+                .prompt(&session.id, TurnInput::new(redactor.redact(sent_prompt)))
                 .await?;
             let mut provider_session = None;
             let output = if model.transport == Transport::Acp {
@@ -315,24 +436,101 @@ impl Engine {
                 let mut launch = self.config.launch(&model);
                 launch.prepare(&self.root.join(".waveos/runtime").join(id))?;
                 self.store.reserve(id, 0, 1).await?;
-                let streamed = self
-                    .acp_stream(
-                        id,
+                let (_steer_registration, mut steer_rx) = crate::steer::register(id);
+                macro_rules! acp_request {
+                    ($prompt:expr) => {
                         wave_acp::Request {
                             command: &launch.command,
                             cwd: &workspace.path,
-                            prompt: &prompt,
+                            prompt: $prompt,
                             model: &launch.model,
                             approved_tools: &approved,
                             mcp_servers: &session_mcps,
                             timeout,
                             output_limit: self.config.policy.output_bytes,
                             prefer_read_only: false,
+                            steer: Some(&mut steer_rx),
                             launch: launch.as_acp(),
-                        },
-                        redactor,
-                    )
-                    .await;
+                        }
+                    };
+                }
+                let mut resumed = false;
+                let mut attempted = None;
+                if let Some(previous) = &resume_candidate {
+                    match self
+                        .acp_stream(
+                            id,
+                            acp_request!(&resume_prompt),
+                            Some(previous),
+                            false,
+                            redactor,
+                        )
+                        .await
+                    {
+                        Err(AcpStreamError::Agent(
+                            error @ (wave_acp::Error::ResumeFailed(_)
+                            | wave_acp::Error::ResumeUnsupported),
+                        )) => {
+                            self.store
+                                .record(
+                                    id,
+                                    "acp_resume_fallback",
+                                    &serde_json::json!({"reason": redactor.redact(&error.to_string())}),
+                                )
+                                .await?;
+                        }
+                        other => {
+                            resumed = other.is_ok();
+                            attempted = Some(other);
+                        }
+                    }
+                } else if let Some(source) = &fork_candidate {
+                    match self
+                        .acp_stream(
+                            id,
+                            acp_request!(&resume_prompt),
+                            Some(source),
+                            true,
+                            redactor,
+                        )
+                        .await
+                    {
+                        Err(AcpStreamError::Agent(
+                            error @ (wave_acp::Error::ResumeFailed(_)
+                            | wave_acp::Error::ResumeUnsupported),
+                        )) => {
+                            self.store
+                                .record(
+                                    id,
+                                    "acp_fork_fallback",
+                                    &serde_json::json!({"reason": redactor.redact(&error.to_string())}),
+                                )
+                                .await?;
+                            if let Some(parent_id) = &forked_parent {
+                                replay_sent = true;
+                                let replay = crate::fork::replay(
+                                    &self.store,
+                                    parent_id,
+                                    crate::fork::MAX_REPLAY_BYTES
+                                        .min(self.config.policy.context_bytes / 2),
+                                )
+                                .await?;
+                                prompt = format!("{}{prompt}", redactor.redact(&replay));
+                            }
+                        }
+                        other => {
+                            resumed = other.is_ok();
+                            attempted = Some(other);
+                        }
+                    }
+                }
+                let streamed = match attempted {
+                    Some(result) => result,
+                    None => {
+                        self.acp_stream(id, acp_request!(&prompt), None, false, redactor)
+                            .await
+                    }
+                };
                 let (spent_micros, spent_tokens, accounting) = match &streamed {
                     Ok(response) => match response.usage {
                         Some(usage) => (
@@ -358,7 +556,25 @@ impl Engine {
                             id: response.session_id.clone(),
                             resumable: response.resumable,
                         });
-                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"accounting":accounting,"usage":response.usage.map(|usage| serde_json::json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens})),"mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
+                        resumable_session = response.resumable.then(|| response.session_id.clone());
+                        if let Some(context) = response.context {
+                            let percent = context
+                                .used
+                                .saturating_mul(100)
+                                .checked_div(context.size)
+                                .unwrap_or(0);
+                            remind_capacity = self.config.policy.context_reminder_percent > 0
+                                && percent
+                                    >= u64::from(self.config.policy.context_reminder_percent);
+                            self.store
+                                .record(
+                                    id,
+                                    "context_usage",
+                                    &serde_json::json!({"used":context.used,"size":context.size,"percent":percent,"reminded":remind_capacity}),
+                                )
+                                .await?;
+                        }
+                        self.store.record(id, "acp_session", &serde_json::json!({"session_id":response.session_id,"resumed":resumed,"accounting":accounting,"usage":response.usage.map(|usage| serde_json::json!({"input_tokens":usage.input_tokens,"output_tokens":usage.output_tokens})),"mcp_servers":session_mcps.len(),"skills":extensions.skills.len()})).await?;
                         response.output
                     }
                     Err(AcpStreamError::Agent(wave_acp::Error::Permission { hash, title })) => {
@@ -481,10 +697,20 @@ impl Engine {
         &self,
         id: &str,
         request: wave_acp::Request<'_>,
+        resume: Option<&String>,
+        fork: bool,
         redactor: &Redactor,
     ) -> std::result::Result<wave_acp::Response, AcpStreamError> {
         let (sender, mut updates) = tokio::sync::mpsc::channel(64);
-        let operation = wave_acp::run_with_updates(request, sender);
+        let operation = async move {
+            match resume {
+                Some(previous) if fork => {
+                    wave_acp::fork_with_updates(request, previous, sender).await
+                }
+                Some(previous) => wave_acp::resume_with_updates(request, previous, sender).await,
+                None => wave_acp::run_with_updates(request, sender).await,
+            }
+        };
         tokio::pin!(operation);
         let mut chunks = ChunkBuffer::new(self.config.policy.output_bytes);
         loop {

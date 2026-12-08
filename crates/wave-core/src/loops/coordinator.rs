@@ -448,6 +448,7 @@ impl LoopService {
                 timeout,
                 output_limit: self.config.policy.output_bytes,
                 prefer_read_only: true,
+                steer: None,
                 launch: launch.as_acp(),
             })
             .await

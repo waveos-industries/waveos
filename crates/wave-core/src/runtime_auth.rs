@@ -286,6 +286,7 @@ pub async fn discover_models(
         timeout: Duration::from_secs(60),
         output_limit: OUTPUT_LIMIT,
         prefer_read_only: false,
+        steer: None,
         launch,
     })
     .await

@@ -10,8 +10,8 @@ use sqlx::{Row, sqlite::SqliteRow};
 pub const MAX_TURN_PAGE: u32 = 200;
 const MAX_INPUT_BYTES: usize = 64_000;
 const MAX_TRANSCRIPT_BYTES: usize = 16_000;
-const SELECT_SESSION: &str =
-    "SELECT id, run_id, provider_session_id, resume_mode, created_at FROM sessions";
+const SELECT_SESSION: &str = "SELECT id, run_id, provider_session_id, resume_mode, created_at, parent_session_id, \
+     lineage_kind FROM sessions";
 const SELECT_TURN: &str = "SELECT id, session_id, ordinal, status, input, provider_session_id, \
      started_at, finished_at FROM turns";
 
@@ -39,6 +39,18 @@ pub struct Session {
     pub provider_session_id: Option<String>,
     pub resume_mode: ResumeMode,
     pub created_at: String,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub lineage_kind: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeSession {
+    pub session_id: String,
+    pub provider_session_id: String,
+    pub snapshot: Option<serde_json::Value>,
+    pub workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +140,48 @@ impl SessionService {
         .as_ref()
         .map(session_row)
         .transpose()
+    }
+
+    pub async fn link_lineage(&self, session_id: &str, parent_session_id: &str) -> Result<()> {
+        validate_id(session_id)?;
+        validate_id(parent_session_id)?;
+        sqlx::query(
+            "UPDATE sessions SET parent_session_id = ?, lineage_kind = 'fork' \
+             WHERE id = ? AND parent_session_id IS NULL",
+        )
+        .bind(parent_session_id)
+        .bind(session_id)
+        .execute(self.store.writer())
+        .await?;
+        self.store.touch();
+        Ok(())
+    }
+
+    pub async fn latest_native(&self, task_id: &str) -> Result<Option<NativeSession>> {
+        validate_id(task_id)?;
+        let row = sqlx::query(
+            "SELECT sessions.id AS session_id, sessions.provider_session_id AS provider_session_id, \
+                    runs.config_snapshot AS config_snapshot, runs.workspace AS workspace \
+             FROM sessions JOIN runs ON runs.id = sessions.run_id \
+             WHERE runs.task_id = ? AND runs.status = 'finished' \
+               AND sessions.resume_mode = 'native' AND sessions.provider_session_id IS NOT NULL \
+             ORDER BY runs.started_at DESC, runs.rowid DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_optional(self.store.reader())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let snapshot: Option<String> = row.try_get("config_snapshot")?;
+        Ok(Some(NativeSession {
+            session_id: row.try_get("session_id")?,
+            provider_session_id: row.try_get("provider_session_id")?,
+            snapshot: snapshot
+                .map(|text| serde_json::from_str(&text))
+                .transpose()?,
+            workspace: row.try_get("workspace")?,
+        }))
     }
 
     pub async fn get(&self, session_id: &str) -> Result<Session> {
@@ -269,7 +323,7 @@ impl SessionService {
                 let rows = sqlx::query(
                     "SELECT turns.ordinal, turns.status, turns.input, \
                      COALESCE((SELECT group_concat(json_extract(payload, '$'), '') FROM events \
-                         WHERE turn_id = turns.id AND kind = 'agent_summary'), '') AS output \
+                         WHERE turn_id = turns.id AND kind = 'agent_summary' AND archived = 0), '') AS output \
                      FROM turns WHERE session_id = ? ORDER BY ordinal",
                 )
                 .bind(session_id)
@@ -302,6 +356,8 @@ fn session_row(row: &SqliteRow) -> Result<Session> {
         provider_session_id: row.try_get("provider_session_id")?,
         resume_mode: variant(row.try_get("resume_mode")?)?,
         created_at: row.try_get("created_at")?,
+        parent_session_id: row.try_get("parent_session_id")?,
+        lineage_kind: row.try_get("lineage_kind")?,
     })
 }
 

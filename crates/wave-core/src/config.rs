@@ -44,6 +44,8 @@ pub struct Policy {
     pub token_budget: u64,
     pub require_red: bool,
     pub strict_budget: bool,
+    pub native_resume: bool,
+    pub context_reminder_percent: u8,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,6 +159,8 @@ impl Default for Policy {
             token_budget: 15_000,
             require_red: true,
             strict_budget: true,
+            native_resume: true,
+            context_reminder_percent: 80,
         }
     }
 }

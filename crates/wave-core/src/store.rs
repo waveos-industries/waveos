@@ -478,7 +478,7 @@ impl Store {
     pub async fn events(&self, id: &str) -> Result<Vec<serde_json::Value>> {
         sqlx::query(
             "SELECT seq, kind, payload, created_at, run_id, attempt, turn_id FROM events \
-             WHERE task_id = ? ORDER BY seq",
+             WHERE task_id = ? AND archived = 0 ORDER BY seq",
         )
         .bind(id)
         .fetch_all(&self.reader)

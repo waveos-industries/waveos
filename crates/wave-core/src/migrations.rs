@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use sqlx::SqlitePool;
 
-static MIGRATIONS: [&str; 17] = [
+static MIGRATIONS: [&str; 19] = [
     include_str!("migrations/001_base.sql"),
     include_str!("migrations/002_profiles.sql"),
     include_str!("migrations/003_extensions.sql"),
@@ -19,6 +19,8 @@ static MIGRATIONS: [&str; 17] = [
     include_str!("migrations/015_delegation.sql"),
     include_str!("migrations/016_instances.sql"),
     include_str!("migrations/017_domain_events.sql"),
+    include_str!("migrations/018_session_lineage.sql"),
+    include_str!("migrations/019_event_archive.sql"),
 ];
 
 pub async fn apply(pool: &SqlitePool) -> Result<()> {
