@@ -469,6 +469,9 @@ fn routes(app: Shared) -> Router {
         .route("/api/tasks/{id}/approve", post(tasks::approve))
         .route("/api/tasks/{id}/cancel", post(tasks::cancel))
         .route("/api/tasks/{id}/message", post(tasks::message))
+        .route("/api/tasks/{id}/fork", post(tasks::fork))
+        .route("/api/tasks/{id}/rewind", post(tasks::rewind))
+        .route("/api/tasks/{id}/park", post(tasks::park))
         .route("/api/worktrees/{id}/commit", post(files::commit_worktree))
         .route(
             "/api/worktrees/{id}",

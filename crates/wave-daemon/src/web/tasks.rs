@@ -261,6 +261,7 @@ pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
                 redactor.redact(&failure.to_string())
             );
         }
+        deliver_queued(state, id_owned).await;
     });
     runs.retain(|_, job| !job.is_finished());
     runs.insert(id.to_owned(), job);
@@ -356,6 +357,67 @@ async fn archive(app: &Shared, id: &str, archived: bool) -> Result<()> {
 pub(super) struct MessageInput {
     text: String,
     run: Option<bool>,
+    mode: Option<String>,
+}
+
+async fn apply_follow_up(app: &Shared, id: &str, texts: &[String]) -> Result<Task> {
+    let _lock = Lock::acquire(&app.root.join(format!(".waveos/locks/task-{id}.lock")))?;
+    let mut task = app.store.get(id).await?;
+    if task.state.active() {
+        return Err(conflict(
+            "Aguarde a execução atual terminar ou interrompa antes de enviar uma nova instrução",
+        ));
+    }
+    if task.state == TaskState::Canceled {
+        return Err(conflict(
+            "Não é possível enviar mensagens para uma tarefa cancelada",
+        ));
+    }
+    let text = texts.join("\n\n");
+    task.prompt = format!("{}\n\n---\nFollow-up:\n{}", task.prompt.trim_end(), text);
+    task.follow_up = Some(text.clone());
+    task.state = TaskState::Planned;
+    task.reason = None;
+    task.permission_pending = None;
+    app.store.save(&task).await?;
+    app.store.record(id, "user_message", &text).await?;
+    wave_core::project::export_tasks(&app.root, &app.store).await?;
+    Ok(task)
+}
+
+fn spawn_boxed(
+    app: Shared,
+    id: String,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+    Box::pin(async move { spawn(&app, &id).await })
+}
+
+async fn deliver_queued(app: Shared, id: String) {
+    let queued = wave_core::steer::take_queue(&id);
+    if queued.is_empty() || app.is_stopping() {
+        return;
+    }
+    let done = matches!(
+        app.store.get(&id).await.map(|task| task.state),
+        Ok(TaskState::Done)
+    );
+    if !done {
+        for text in &queued {
+            wave_core::steer::enqueue(&id, text);
+        }
+        return;
+    }
+    if apply_follow_up(&app, &id, &queued).await.is_err() {
+        return;
+    }
+    app.notify_change();
+    app.runs.lock().await.remove(&id);
+    if let Err(error) = spawn_boxed(app.clone(), id.clone()).await {
+        let _ = app
+            .store
+            .record(&id, "execution_error", &error.to_string())
+            .await;
+    }
 }
 
 pub(super) async fn message(
@@ -368,32 +430,128 @@ pub(super) async fn message(
     if text.is_empty() {
         return Err(anyhow::anyhow!("Digite uma mensagem antes de enviar").into());
     }
-    let task = {
-        let _lock = Lock::acquire(&app.root.join(format!(".waveos/locks/task-{id}.lock")))?;
-        let mut task = app.store.get(&id).await?;
-        if task.state.active() {
-            return Err(conflict(
-                "Aguarde a execução atual terminar ou interrompa antes de enviar uma nova instrução",
-            )
-            .into());
+    let mode = input.mode.as_deref().unwrap_or("steer");
+    if !matches!(mode, "steer" | "queue") {
+        return Err(anyhow::anyhow!("Modo de mensagem inválido: use steer ou queue").into());
+    }
+    let current = app.store.get(&id).await?;
+    if current.state.active() {
+        let steered = if mode == "steer" {
+            wave_core::steer::send(&id, text).await
+        } else {
+            None
+        };
+        match steered {
+            Some(
+                wave_core::steer::SteerOutcome::Injected | wave_core::steer::SteerOutcome::Pending,
+            ) => {
+                app.store.record(&id, "user_message", &text).await?;
+                app.store
+                    .record(&id, "message_delivery", &json!({"mode":"steer"}))
+                    .await?;
+            }
+            _ => {
+                let position = wave_core::steer::enqueue(&id, text);
+                app.store
+                    .record(
+                        &id,
+                        "message_delivery",
+                        &json!({"mode":"queue","position":position,"text":text}),
+                    )
+                    .await?;
+            }
         }
-        if task.state == TaskState::Canceled {
-            return Err(
-                conflict("Não é possível enviar mensagens para uma tarefa cancelada").into(),
-            );
-        }
-        task.prompt = format!("{}\n\n---\nFollow-up:\n{}", task.prompt.trim_end(), text);
-        task.state = TaskState::Planned;
-        task.reason = None;
-        task.permission_pending = None;
-        app.store.save(&task).await?;
-        app.store.record(&id, "user_message", &text).await?;
-        wave_core::project::export_tasks(&app.root, &app.store).await?;
-        task
-    };
+        app.notify_change();
+        return Ok(Json(app.store.get(&id).await?));
+    }
+    let mut texts = wave_core::steer::take_queue(&id);
+    texts.push(text.to_owned());
+    let task = apply_follow_up(&app, &id, &texts).await?;
     app.notify_change();
     if input.run.unwrap_or(true) {
         spawn(&app, &id).await?;
     }
+    Ok(Json(task))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForkInput {
+    instruction: Option<String>,
+    agent: Option<String>,
+    run: Option<bool>,
+}
+
+pub(super) async fn fork(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Json(input): Json<ForkInput>,
+) -> ApiResult<(StatusCode, Json<Task>)> {
+    validate_id(&id)?;
+    let parent = app.store.get(&id).await?;
+    if let Some(agent) = &input.agent
+        && wave_core::agents::AgentService::new(app.store.clone())
+            .get(&app.store.active_profile().await?.id, agent)
+            .await?
+            .is_none()
+    {
+        return Err(anyhow::anyhow!("Agente não encontrado").into());
+    }
+    let new_id = next_task_id(&app.root, &app.store).await?;
+    let task = wave_core::fork::create(&app.store, &parent, new_id, input.instruction, input.agent)
+        .await?;
+    if let Some(text) = &task.follow_up {
+        app.store.record(&task.id, "user_message", text).await?;
+    }
+    wave_core::project::export_tasks(&app.root, &app.store).await?;
+    app.notify_change();
+    if input.run.unwrap_or(false) {
+        spawn(&app, &task.id).await?;
+    }
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RewindInput {
+    seq: i64,
+}
+
+pub(super) async fn rewind(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Json(input): Json<RewindInput>,
+) -> ApiResult<Json<Value>> {
+    validate_id(&id)?;
+    let _lock = Lock::acquire(&app.root.join(format!(".waveos/locks/task-{id}.lock")))?;
+    let rewound = wave_core::rewind::rewind(&app.store, &id, input.seq).await?;
+    wave_core::project::export_tasks(&app.root, &app.store).await?;
+    app.notify_change();
+    Ok(Json(json!(rewound)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ParkInput {
+    parked: bool,
+}
+
+pub(super) async fn park(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Json(input): Json<ParkInput>,
+) -> ApiResult<Json<Task>> {
+    validate_id(&id)?;
+    let _lock = Lock::acquire(&app.root.join(format!(".waveos/locks/task-{id}.lock")))?;
+    let mut task = app.store.get(&id).await?;
+    if task.state.active() {
+        return Err(
+            conflict("Aguarde a execução terminar antes de deixar a tarefa para depois").into(),
+        );
+    }
+    task.parked = input.parked;
+    app.store.save(&task).await?;
+    wave_core::project::export_tasks(&app.root, &app.store).await?;
+    app.notify_change();
     Ok(Json(task))
 }
