@@ -1,5 +1,20 @@
 import { useState } from 'react';
-import { Check, CircleDollarSign, Download, FileJson, Plug, Plus, RefreshCw, Save, ShieldCheck, SlidersHorizontal, Sparkles, Store, Trash2, Users } from 'lucide-react';
+import {
+  Check,
+  CircleDollarSign,
+  Download,
+  FileJson,
+  Plug,
+  Plus,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Store,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { api, useResource } from './api';
 import { AsyncForm, Button, Dialog, ErrorBox, Field, PageHead, toast } from './components';
 import { usd } from './model';
@@ -98,8 +113,8 @@ export function Settings({ data }: { data: Snapshot }) {
                     <span>
                       <strong>Orçamento estrito</strong>
                       <small>
-                        Exigir um executor que permita limitar o consumo antes da chamada. Agentes ACP são recusados
-                        neste modo.
+                        Exigir um executor que permita limitar o consumo antes da chamada. Agentes
+                        ACP são recusados neste modo.
                       </small>
                     </span>
                     <input
@@ -113,17 +128,23 @@ export function Settings({ data }: { data: Snapshot }) {
                     <span>
                       <strong>Verificação inicial deve falhar</strong>
                       <small>
-                        Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria política.
+                        Usar como padrão para novas tarefas. Cada tarefa pode definir sua própria
+                        política.
                       </small>
                     </span>
-                    <input type="checkbox" name="red" role="switch" defaultChecked={data.config.policy.require_red} />
+                    <input
+                      type="checkbox"
+                      name="red"
+                      role="switch"
+                      defaultChecked={data.config.policy.require_red}
+                    />
                   </label>
                   <label className="setting-switch">
                     <span>
                       <strong>Permitir extensões não verificadas</strong>
                       <small>
-                        Habilita a instalação de pacotes unverified quando confirmados explicitamente na tela de
-                        instalação.
+                        Habilita a instalação de pacotes unverified quando confirmados
+                        explicitamente na tela de instalação.
                       </small>
                     </span>
                     <input
@@ -231,7 +252,9 @@ export function Settings({ data }: { data: Snapshot }) {
           )}
           {section === 'profiles' && <ProfilesSection data={data} onError={setSectionError} />}
           {section === 'mcp' && <RuntimeMcpSection data={data} />}
-          {section === 'marketplace' && <MarketplaceSourcesSection data={data} onError={setSectionError} />}
+          {section === 'marketplace' && (
+            <MarketplaceSourcesSection data={data} onError={setSectionError} />
+          )}
         </div>
       </div>
     </div>
@@ -253,14 +276,15 @@ function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
   const [importing, setImporting] = useState<string | null>(null);
   const servers = data?.servers ?? [];
   const installedOrigins = new Set(
-    snapshot.extensions.map(ext => `${ext.extension.origin_source}:${ext.extension.origin_entry}`),
+    snapshot.extensions.map(ext => `${ext.extension.origin_source}:${ext.extension.origin_entry}`)
   );
   const runtimeCounts = new Map<string, number>();
   for (const server of servers) {
     runtimeCounts.set(server.runtime, (runtimeCounts.get(server.runtime) ?? 0) + 1);
   }
   const runtimes = Array.from(runtimeCounts.entries());
-  const visible = selectedRuntime === 'all' ? servers : servers.filter(s => s.runtime === selectedRuntime);
+  const visible =
+    selectedRuntime === 'all' ? servers : servers.filter(s => s.runtime === selectedRuntime);
 
   async function importServer(server: RuntimeMcpServer) {
     const key = `${server.runtime}:${server.source_path}:${server.name}`;
@@ -281,10 +305,13 @@ function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
 
   return (
     <section className="settings-section">
-      <h2><Plug size={17} />Servidores MCP detectados nas CLIs</h2>
+      <h2>
+        <Plug size={17} />
+        Servidores MCP detectados nas CLIs
+      </h2>
       <p className="panel-lead" style={{ marginBottom: 14 }}>
-        Leitura somente-leitura das configurações e plugins locais de Claude Code, Codex, Cursor, Gemini CLI, OpenCode,
-        GitHub Copilot CLI e Antigravity (nenhum segredo é exibido).
+        Leitura somente-leitura das configurações e plugins locais de Claude Code, Codex, Cursor,
+        Gemini CLI, OpenCode, GitHub Copilot CLI e Antigravity (nenhum segredo é exibido).
       </p>
       <ErrorBox message={error} />
       {runtimes.length > 0 && (
@@ -310,7 +337,9 @@ function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
         <div className="mcp-list">
           {visible.map(server => {
             const rowKey = `${server.runtime}:${server.source_path}:${server.name}`;
-            const alreadyInstalled = installedOrigins.has(`runtime:${server.runtime}:${server.name}`);
+            const alreadyInstalled = installedOrigins.has(
+              `runtime:${server.runtime}:${server.name}`
+            );
             return (
               <div className="mcp-row" key={rowKey}>
                 <span className="mcp-row-icon">
@@ -320,7 +349,9 @@ function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
                   <div className="mcp-row-head">
                     <strong className="mono">{server.name}</strong>
                     <span className="mcp-badge">{server.transport}</span>
-                    {selectedRuntime === 'all' && <span className="mcp-badge">{server.runtime}</span>}
+                    {selectedRuntime === 'all' && (
+                      <span className="mcp-badge">{server.runtime}</span>
+                    )}
                   </div>
                   <p className="mcp-row-meta mono">
                     {server.target}
@@ -354,13 +385,29 @@ function RuntimeMcpSection({ data: snapshot }: { data: Snapshot }) {
   );
 }
 
-function ProfilesSection({ data, onError }: { data: Snapshot; onError: (message: string | null) => void }) {
+function ProfilesSection({
+  data,
+  onError,
+}: {
+  data: Snapshot;
+  onError: (message: string | null) => void;
+}) {
   return (
     <section className="settings-section">
-      <h2><Users size={17} />Perfis</h2>
+      <h2>
+        <Users size={17} />
+        Perfis
+      </h2>
       <div className="table-scroll">
         <table>
-          <thead><tr><th>ID</th><th>Nome</th><th>Status</th><th>Ações</th></tr></thead>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Nome</th>
+              <th>Status</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
           <tbody>
             {data.profiles.map(profile => (
               <tr key={profile.id}>
@@ -370,12 +417,34 @@ function ProfilesSection({ data, onError }: { data: Snapshot; onError: (message:
                 <td>
                   <div className="inline-actions">
                     {!profile.active && (
-                      <Button onClick={async () => { onError(null); try { await api(`profiles/${encodeURIComponent(profile.id)}/activate`, 'POST'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao ativar perfil'); } }}>
+                      <Button
+                        onClick={async () => {
+                          onError(null);
+                          try {
+                            await api(
+                              `profiles/${encodeURIComponent(profile.id)}/activate`,
+                              'POST'
+                            );
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : 'Falha ao ativar perfil');
+                          }
+                        }}
+                      >
                         Ativar
                       </Button>
                     )}
                     {profile.id !== 'default' && !profile.active && (
-                      <Button icon={Trash2} onClick={async () => { onError(null); try { await api(`profiles/${encodeURIComponent(profile.id)}`, 'DELETE'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao excluir perfil'); } }}>
+                      <Button
+                        icon={Trash2}
+                        onClick={async () => {
+                          onError(null);
+                          try {
+                            await api(`profiles/${encodeURIComponent(profile.id)}`, 'DELETE');
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : 'Falha ao excluir perfil');
+                          }
+                        }}
+                      >
                         Excluir
                       </Button>
                     )}
@@ -386,45 +455,114 @@ function ProfilesSection({ data, onError }: { data: Snapshot; onError: (message:
           </tbody>
         </table>
       </div>
-      <AsyncForm label="Criar perfil" icon={Plus} submit={async form => {
-        onError(null);
-        await api('profiles', 'POST', { id: String(form.get('profile_id')).trim(), name: String(form.get('profile_name')).trim() });
-      }}>
+      <AsyncForm
+        label="Criar perfil"
+        icon={Plus}
+        submit={async form => {
+          onError(null);
+          await api('profiles', 'POST', {
+            id: String(form.get('profile_id')).trim(),
+            name: String(form.get('profile_name')).trim(),
+          });
+        }}
+      >
         <div className="form-grid">
-          <Field label="ID do perfil"><input name="profile_id" required className="mono" placeholder="work" /></Field>
-          <Field label="Nome"><input name="profile_name" required placeholder="Trabalho" /></Field>
+          <Field label="ID do perfil">
+            <input name="profile_id" required className="mono" placeholder="work" />
+          </Field>
+          <Field label="Nome">
+            <input name="profile_name" required placeholder="Trabalho" />
+          </Field>
         </div>
       </AsyncForm>
     </section>
   );
 }
 
-function MarketplaceSourcesSection({ data, onError }: { data: Snapshot; onError: (message: string | null) => void }) {
+function MarketplaceSourcesSection({
+  data,
+  onError,
+}: {
+  data: Snapshot;
+  onError: (message: string | null) => void;
+}) {
   return (
     <section className="settings-section">
-      <h2><Store size={17} />Fontes do Marketplace</h2>
+      <h2>
+        <Store size={17} />
+        Fontes do Marketplace
+      </h2>
       <div className="table-scroll">
         <table>
-          <thead><tr><th>Fonte</th><th>Tipo</th><th>Localização</th><th>Estado</th><th>Ações</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Fonte</th>
+              <th>Tipo</th>
+              <th>Localização</th>
+              <th>Estado</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
           <tbody>
             {data.marketplace_sources.map(src => (
               <tr key={src.name}>
                 <td className="mono">{src.name}</td>
                 <td className="mono">{src.kind}</td>
                 <td className="mono">{src.location}</td>
-                <td>{src.entries} itens{src.stale ? ` · stale (${src.error_class || 'erro'})` : ''}</td>
+                <td>
+                  {src.entries} itens{src.stale ? ` · stale (${src.error_class || 'erro'})` : ''}
+                </td>
                 <td>
                   <div className="inline-actions">
-                    <Button icon={RefreshCw} onClick={async () => { onError(null); try { await api(`marketplace/sources/${encodeURIComponent(src.name)}/refresh`, 'POST'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao atualizar fonte'); } }}>
+                    <Button
+                      icon={RefreshCw}
+                      onClick={async () => {
+                        onError(null);
+                        try {
+                          await api(
+                            `marketplace/sources/${encodeURIComponent(src.name)}/refresh`,
+                            'POST'
+                          );
+                        } catch (err) {
+                          onError(err instanceof Error ? err.message : 'Falha ao atualizar fonte');
+                        }
+                      }}
+                    >
                       Atualizar
                     </Button>
                     {src.kind !== 'feed' && (
-                      <Button onClick={async () => { onError(null); try { await api(`marketplace/sources/${encodeURIComponent(src.name)}`, 'PATCH', { enabled: !src.enabled }); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao alternar fonte'); } }}>
+                      <Button
+                        onClick={async () => {
+                          onError(null);
+                          try {
+                            await api(
+                              `marketplace/sources/${encodeURIComponent(src.name)}`,
+                              'PATCH',
+                              { enabled: !src.enabled }
+                            );
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : 'Falha ao alternar fonte');
+                          }
+                        }}
+                      >
                         {src.enabled ? 'Desativar' : 'Ativar'}
                       </Button>
                     )}
                     {src.kind === 'custom' && (
-                      <Button icon={Trash2} onClick={async () => { onError(null); try { await api(`marketplace/sources/${encodeURIComponent(src.name)}`, 'DELETE'); } catch (err) { onError(err instanceof Error ? err.message : 'Falha ao remover fonte'); } }}>
+                      <Button
+                        icon={Trash2}
+                        onClick={async () => {
+                          onError(null);
+                          try {
+                            await api(
+                              `marketplace/sources/${encodeURIComponent(src.name)}`,
+                              'DELETE'
+                            );
+                          } catch (err) {
+                            onError(err instanceof Error ? err.message : 'Falha ao remover fonte');
+                          }
+                        }}
+                      >
                         Remover
                       </Button>
                     )}
@@ -435,13 +573,31 @@ function MarketplaceSourcesSection({ data, onError }: { data: Snapshot; onError:
           </tbody>
         </table>
       </div>
-      <AsyncForm label="Adicionar fonte" icon={Plus} submit={async form => {
-        onError(null);
-        await api('marketplace/sources', 'POST', { name: String(form.get('source_name')).trim(), location: String(form.get('source_location')).trim(), kind: 'custom', enabled: true });
-      }}>
+      <AsyncForm
+        label="Adicionar fonte"
+        icon={Plus}
+        submit={async form => {
+          onError(null);
+          await api('marketplace/sources', 'POST', {
+            name: String(form.get('source_name')).trim(),
+            location: String(form.get('source_location')).trim(),
+            kind: 'custom',
+            enabled: true,
+          });
+        }}
+      >
         <div className="form-grid">
-          <Field label="Nome da fonte"><input name="source_name" required className="mono" placeholder="team-catalog" /></Field>
-          <Field label="URL v3, github:owner/repo ou file:///..."><input name="source_location" required className="mono" placeholder="github:org/plugins" /></Field>
+          <Field label="Nome da fonte">
+            <input name="source_name" required className="mono" placeholder="team-catalog" />
+          </Field>
+          <Field label="URL v3, github:owner/repo ou file:///...">
+            <input
+              name="source_location"
+              required
+              className="mono"
+              placeholder="github:org/plugins"
+            />
+          </Field>
         </div>
       </AsyncForm>
     </section>
@@ -449,12 +605,189 @@ function MarketplaceSourcesSection({ data, onError }: { data: Snapshot; onError:
 }
 
 export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => void }) {
-  const spent = data.tasks.reduce((sum, task) => sum + task.spent_micros, 0); const tokens = data.tasks.reduce((sum, task) => sum + task.used_tokens, 0); const ceiling = data.tasks.reduce((sum, task) => sum + task.cost_ceiling_micros, 0);
-  function download() { const url = URL.createObjectURL(new Blob([JSON.stringify(data.tasks.map(task => ({ id: task.id, title: task.title, spent_micros: task.spent_micros, cost_ceiling_micros: task.cost_ceiling_micros, used_tokens: task.used_tokens })), null, 2)], { type: 'application/json' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'waveos-consumo.json'; anchor.click(); URL.revokeObjectURL(url); }
-  return <div className="page-content"><PageHead title="Uso e orçamento" eyebrow="Governança"><Button icon={Download} onClick={download}>Exportar consumo</Button></PageHead><div className="kpi-strip"><div className="kpi"><span>Gasto registrado</span><strong>{usd(spent)}</strong></div><div className="kpi"><span>Orçamentos das tarefas</span><strong>{usd(ceiling)}</strong></div><div className="kpi"><span>Tokens registrados</span><strong>{tokens.toLocaleString('pt-BR')}</strong></div><div className="kpi"><span>Política</span><strong className="policy-value">{data.config.policy.strict_budget ? 'Estrita' : 'Consultiva'}</strong></div></div><section className="info-panel"><ShieldCheck size={19} /><div><h3>Consumo medido, sem estimativas de economia</h3><p>Chamadas HTTP registram o uso informado pelo provedor. Em ACP, o consumo não está disponível e fica fora desses totais. Reservas sem confirmação são contabilizadas conservadoramente.</p></div></section><section className="panel"><div className="section-title"><h2>Consumo por tarefa</h2><span>{data.tasks.length}</span></div><div className="table-scroll"><table><thead><tr><th>Tarefa</th><th>Gasto</th><th>Orçamento</th><th>Utilização</th><th>Tokens</th></tr></thead><tbody>{data.tasks.map(task => <tr key={task.id}><td><button className="table-link" onClick={() => open(task)}>{task.title}<small>{task.id}</small></button></td><td className="mono">{usd(task.spent_micros)}</td><td className="mono">{usd(task.cost_ceiling_micros)}</td><td><div className="budget-bar" role="meter" aria-label={`Orçamento de ${task.title}`} aria-valuemin={0} aria-valuemax={task.cost_ceiling_micros || 1} aria-valuenow={task.spent_micros}><span style={{ width: `${Math.min(100, task.cost_ceiling_micros ? task.spent_micros / task.cost_ceiling_micros * 100 : 0)}%` }} /></div></td><td className="mono">{task.used_tokens.toLocaleString('pt-BR')}</td></tr>)}</tbody></table>{!data.tasks.length && <p className="empty-table">Nenhuma tarefa registrada.</p>}</div></section></div>;
+  const spent = data.tasks.reduce((sum, task) => sum + task.spent_micros, 0);
+  const tokens = data.tasks.reduce((sum, task) => sum + task.used_tokens, 0);
+  const ceiling = data.tasks.reduce((sum, task) => sum + task.cost_ceiling_micros, 0);
+  function download() {
+    const url = URL.createObjectURL(
+      new Blob(
+        [
+          JSON.stringify(
+            data.tasks.map(task => ({
+              id: task.id,
+              title: task.title,
+              spent_micros: task.spent_micros,
+              cost_ceiling_micros: task.cost_ceiling_micros,
+              used_tokens: task.used_tokens,
+            })),
+            null,
+            2
+          ),
+        ],
+        { type: 'application/json' }
+      )
+    );
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'waveos-consumo.json';
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+  return (
+    <div className="page-content">
+      <PageHead title="Uso e orçamento" eyebrow="Governança">
+        <Button icon={Download} onClick={download}>
+          Exportar consumo
+        </Button>
+      </PageHead>
+      <div className="kpi-strip">
+        <div className="kpi">
+          <span>Gasto registrado</span>
+          <strong>{usd(spent)}</strong>
+        </div>
+        <div className="kpi">
+          <span>Orçamentos das tarefas</span>
+          <strong>{usd(ceiling)}</strong>
+        </div>
+        <div className="kpi">
+          <span>Tokens registrados</span>
+          <strong>{tokens.toLocaleString('pt-BR')}</strong>
+        </div>
+        <div className="kpi">
+          <span>Política</span>
+          <strong className="policy-value">
+            {data.config.policy.strict_budget ? 'Estrita' : 'Consultiva'}
+          </strong>
+        </div>
+      </div>
+      <section className="info-panel">
+        <ShieldCheck size={19} />
+        <div>
+          <h3>Consumo medido, sem estimativas de economia</h3>
+          <p>
+            Chamadas HTTP registram o uso informado pelo provedor. Em ACP, o consumo não está
+            disponível e fica fora desses totais. Reservas sem confirmação são contabilizadas
+            conservadoramente.
+          </p>
+        </div>
+      </section>
+      <section className="panel">
+        <div className="section-title">
+          <h2>Consumo por tarefa</h2>
+          <span>{data.tasks.length}</span>
+        </div>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Tarefa</th>
+                <th>Gasto</th>
+                <th>Orçamento</th>
+                <th>Utilização</th>
+                <th>Tokens</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.tasks.map(task => (
+                <tr key={task.id}>
+                  <td>
+                    <button className="table-link" onClick={() => open(task)}>
+                      {task.title}
+                      <small>{task.id}</small>
+                    </button>
+                  </td>
+                  <td className="mono">{usd(task.spent_micros)}</td>
+                  <td className="mono">{usd(task.cost_ceiling_micros)}</td>
+                  <td>
+                    <div
+                      className="budget-bar"
+                      role="meter"
+                      aria-label={`Orçamento de ${task.title}`}
+                      aria-valuemin={0}
+                      aria-valuemax={task.cost_ceiling_micros || 1}
+                      aria-valuenow={task.spent_micros}
+                    >
+                      <span
+                        style={{
+                          width: `${Math.min(100, task.cost_ceiling_micros ? (task.spent_micros / task.cost_ceiling_micros) * 100 : 0)}%`,
+                        }}
+                      />
+                    </div>
+                  </td>
+                  <td className="mono">{task.used_tokens.toLocaleString('pt-BR')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!data.tasks.length && <p className="empty-table">Nenhuma tarefa registrada.</p>}
+        </div>
+      </section>
+    </div>
+  );
 }
 
 export function PlanDialog({ close }: { close: () => void }) {
   const [mode, setMode] = useState<'generate' | 'import'>('generate');
-  return <Dialog title="Planejar um objetivo" onClose={close} wide><div className="dialog-intro"><p>Gere um PRD e tarefas com dependências, ou importe um plano JSON. Os comandos de verificação serão apresentados para sua aprovação.</p><div className="view-toggle"><button className={mode === 'generate' ? 'selected' : ''} onClick={() => setMode('generate')}><Sparkles size={14} />Gerar plano</button><button className={mode === 'import' ? 'selected' : ''} onClick={() => setMode('import')}><FileJson size={14} />Importar JSON</button></div></div><AsyncForm key={mode} label={mode === 'generate' ? 'Gerar plano' : 'Importar plano'} icon={mode === 'generate' ? Sparkles : FileJson} submit={async form => { const input = mode === 'generate' ? { objective: String(form.get('objective')) } : { plan: JSON.parse(String(form.get('json'))) }; await api('plans', 'POST', input); close(); }}>{mode === 'generate' ? <Field label="Qual resultado você quer alcançar?" hint="Usa o Deep tier via HTTP e consome o orçamento configurado."><textarea name="objective" required rows={6} autoFocus placeholder="Descreva o problema, os requisitos e os critérios de aceite." /></Field> : <Field label="Plano JSON"><textarea name="json" required rows={12} className="mono" autoFocus placeholder='{"prd":"...","specification":"...","tasks":[...]}' /></Field>}</AsyncForm></Dialog>;
+  return (
+    <Dialog title="Planejar um objetivo" onClose={close} wide>
+      <div className="dialog-intro">
+        <p>
+          Gere um PRD e tarefas com dependências, ou importe um plano JSON. Os comandos de
+          verificação serão apresentados para sua aprovação.
+        </p>
+        <div className="view-toggle">
+          <button
+            className={mode === 'generate' ? 'selected' : ''}
+            onClick={() => setMode('generate')}
+          >
+            <Sparkles size={14} />
+            Gerar plano
+          </button>
+          <button className={mode === 'import' ? 'selected' : ''} onClick={() => setMode('import')}>
+            <FileJson size={14} />
+            Importar JSON
+          </button>
+        </div>
+      </div>
+      <AsyncForm
+        key={mode}
+        label={mode === 'generate' ? 'Gerar plano' : 'Importar plano'}
+        icon={mode === 'generate' ? Sparkles : FileJson}
+        submit={async form => {
+          const input =
+            mode === 'generate'
+              ? { objective: String(form.get('objective')) }
+              : { plan: JSON.parse(String(form.get('json'))) };
+          await api('plans', 'POST', input);
+          close();
+        }}
+      >
+        {mode === 'generate' ? (
+          <Field
+            label="Qual resultado você quer alcançar?"
+            hint="Usa o Deep tier via HTTP e consome o orçamento configurado."
+          >
+            <textarea
+              name="objective"
+              required
+              rows={6}
+              autoFocus
+              placeholder="Descreva o problema, os requisitos e os critérios de aceite."
+            />
+          </Field>
+        ) : (
+          <Field label="Plano JSON">
+            <textarea
+              name="json"
+              required
+              rows={12}
+              className="mono"
+              autoFocus
+              placeholder='{"prd":"...","specification":"...","tasks":[...]}'
+            />
+          </Field>
+        )}
+      </AsyncForm>
+    </Dialog>
+  );
 }

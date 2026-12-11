@@ -1,1 +1,2 @@
 bun scripts/workflow.ts commit-message "$1"
+bunx --no-install commitlint --edit "$1"

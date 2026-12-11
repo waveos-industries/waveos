@@ -1,4 +1,4 @@
-.PHONY: toolchain dependencies fmt lint test integration build verify web web-typecheck web-test web-build assets-check security hooks-install hooks-uninstall hooks-check release-notes-check release-check workflow-check
+.PHONY: toolchain dependencies fmt lint test integration build verify web web-fmt web-lint web-typecheck web-test web-build knip doctor assets-check security hooks-install hooks-uninstall hooks-check release-notes-check release-check workflow-check
 
 .NOTPARALLEL:
 
@@ -24,7 +24,13 @@ integration:
 build: assets-check
 	cargo build --workspace --release --locked
 
-verify: fmt web-typecheck web-test assets-check lint test integration hooks-check build
+verify: fmt web-fmt web-lint web-typecheck web-test assets-check lint test integration hooks-check build
+
+web-fmt: toolchain
+	bun run format:check
+
+web-lint: toolchain
+	bun run lint
 
 web-typecheck: toolchain
 	bun run --cwd web typecheck
@@ -35,7 +41,13 @@ web-test: toolchain
 web-build: toolchain
 	bun run --cwd web build
 
-web: web-typecheck web-test web-build
+web: web-fmt web-lint web-typecheck web-test web-build
+
+knip: toolchain
+	bun run knip
+
+doctor: toolchain
+	bun run doctor
 
 assets-check: toolchain
 	bun scripts/workflow.ts assets-check

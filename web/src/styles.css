@@ -31,7 +31,7 @@
   --shadow-pop: 0 6px 24px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--line);
   --shadow-overlay: 0 24px 48px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--line);
   --radius: 10px;
-  font-family: "Inter", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 13.5px;
   font-weight: 400;
   font-synthesis: none;
@@ -42,7 +42,7 @@
   scrollbar-width: thin;
 }
 
-[data-theme="light"] {
+[data-theme='light'] {
   color-scheme: light;
   --rail: #f2f2f3;
   --canvas: #ffffff;
@@ -76,7 +76,7 @@
   --shadow-overlay: 0 24px 48px -12px rgba(13, 18, 28, 0.2), 0 0 0 1px var(--line);
 }
 
-[data-accent="orange"] {
+[data-accent='orange'] {
   --brand: #f96324;
   --brand-strong: #ff7a42;
   --brand-tint: rgba(249, 99, 36, 0.12);
@@ -88,7 +88,7 @@
   --focus: #ff8a57;
 }
 
-[data-theme="light"][data-accent="orange"] {
+[data-theme='light'][data-accent='orange'] {
   --brand: #d9480f;
   --brand-strong: #c23d0a;
   --brand-tint: rgba(217, 72, 15, 0.1);
@@ -98,7 +98,7 @@
   --focus: #d9480f;
 }
 
-[data-accent="teal"] {
+[data-accent='teal'] {
   --brand: #14b8a6;
   --brand-strong: #2dd4bf;
   --brand-tint: rgba(20, 184, 166, 0.12);
@@ -110,7 +110,7 @@
   --focus: #5eead4;
 }
 
-[data-theme="light"][data-accent="teal"] {
+[data-theme='light'][data-accent='teal'] {
   --brand: #0d9488;
   --brand-strong: #0f766e;
   --brand-tint: rgba(13, 148, 136, 0.1);
@@ -134,7 +134,10 @@
   border-radius: 50%;
   padding: 0;
   opacity: 0.5;
-  transition: opacity 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .accent-swatch:hover {
@@ -144,7 +147,9 @@
 
 .accent-swatch.active {
   opacity: 1;
-  box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--fg);
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 3.5px var(--fg);
 }
 
 * {
@@ -197,7 +202,9 @@ textarea {
   border-radius: 7px;
   padding: 9px 11px;
   min-width: 0;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 input:hover,
@@ -211,7 +218,7 @@ textarea::placeholder {
   color: var(--subtle);
 }
 
-input[type="checkbox"] {
+input[type='checkbox'] {
   accent-color: var(--brand);
   width: 15px;
   height: 15px;
@@ -219,7 +226,7 @@ input[type="checkbox"] {
   flex-shrink: 0;
 }
 
-input[type="number"] {
+input[type='number'] {
   font-variant-numeric: tabular-nums;
 }
 
@@ -262,7 +269,8 @@ pre,
 code,
 .mono,
 kbd {
-  font-family: "JetBrains Mono", "Geist Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-family:
+    'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   font-size: 12px;
 }
 
@@ -436,7 +444,9 @@ select.project-chip {
   color: var(--muted);
   font-size: 12px;
   border-radius: 6px;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .app-menus button:hover,
@@ -456,7 +466,9 @@ select.project-chip {
   border-radius: 7px;
   color: var(--muted);
   flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .attention-button {
@@ -488,7 +500,9 @@ select.project-chip {
   padding: 5px 8px;
   color: var(--muted);
   border-radius: 7px;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .live-state {
@@ -542,7 +556,9 @@ select.project-chip {
   border-radius: 9px;
   gap: 11px;
   flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .dock-item:hover,
@@ -557,7 +573,7 @@ select.project-chip {
 }
 
 .dock-item.active::before {
-  content: "";
+  content: '';
   height: 16px;
   width: 2.5px;
   background: var(--brand);
@@ -654,7 +670,9 @@ select.project-chip {
   color: var(--muted);
   height: 30px;
   padding: 0 4px 0 3px;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .desktop-tab:hover {
@@ -709,7 +727,9 @@ select.project-chip {
   border-radius: 6px;
   color: var(--muted);
   flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .new-tab:hover,
@@ -869,7 +889,10 @@ select.project-chip {
   font-weight: 500;
   white-space: nowrap;
   box-shadow: var(--shadow-card);
-  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    opacity 140ms ease;
 }
 
 .button:hover:not(:disabled) {
@@ -1467,12 +1490,16 @@ button.kpi:hover {
   width: 100%;
   box-shadow: var(--shadow-card);
   overflow: hidden;
-  transition: background-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .session-card:hover {
   background: color-mix(in srgb, var(--card) 85%, var(--hover));
-  box-shadow: 0 0 0 1px var(--line-strong), 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    0 2px 6px rgba(0, 0, 0, 0.35);
 }
 
 .card-eyebrow {
@@ -1592,11 +1619,15 @@ button.kpi:hover {
   border-radius: var(--radius);
   min-height: 245px;
   box-shadow: var(--shadow-card);
-  transition: background-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .agent-card:hover {
-  box-shadow: 0 0 0 1px var(--line-strong), 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    0 2px 6px rgba(0, 0, 0, 0.35);
 }
 
 .agent-card-top {
@@ -1992,7 +2023,9 @@ button.kpi:hover {
   min-height: 40px;
   border-bottom: 1.5px solid transparent;
   padding: 0 0 10px;
-  transition: color 140ms ease, border-color 140ms ease;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease;
 }
 
 .inner-tabs > button:hover {
@@ -2526,7 +2559,11 @@ button.kpi:hover {
   border-radius: 0;
   background: var(--canvas);
   padding: 20px;
-  font: 12.5px/1.75 "JetBrains Mono", "Geist Mono", "SFMono-Regular", monospace;
+  font:
+    12.5px/1.75 'JetBrains Mono',
+    'Geist Mono',
+    'SFMono-Regular',
+    monospace;
   resize: none;
   white-space: pre;
   tab-size: 4;
@@ -2591,7 +2628,7 @@ button.kpi:hover {
   padding: 22px 24px;
   flex: 1;
   overflow: auto;
-  font-family: "JetBrains Mono", "Geist Mono", "SFMono-Regular", monospace;
+  font-family: 'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', monospace;
   font-size: 12px;
 }
 
@@ -2669,13 +2706,13 @@ button.kpi:hover {
   border: 0;
   padding: 7px 0;
   background: none;
-  font-family: "JetBrains Mono", "Geist Mono", "SFMono-Regular", monospace;
+  font-family: 'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', monospace;
   font-size: 12.5px;
 }
 
 .shell-prompt {
   color: var(--brand-strong);
-  font-family: "JetBrains Mono", "Geist Mono", "SFMono-Regular", monospace;
+  font-family: 'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', monospace;
 }
 
 .automation-card {
@@ -2821,7 +2858,9 @@ tr:last-child td {
   text-align: left;
   font-size: 13px;
   color: var(--muted);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .palette-results > button:hover,
@@ -3176,7 +3215,7 @@ tr:last-child td {
 }
 
 .split-resizer::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 0 -6px;
 }
@@ -3190,7 +3229,9 @@ tr:last-child td {
   height: 36px;
   border-radius: 999px;
   background: transparent;
-  transition: background-color 140ms ease, height 140ms ease;
+  transition:
+    background-color 140ms ease,
+    height 140ms ease;
 }
 
 .split-resizer:hover > span,
@@ -3283,7 +3324,9 @@ tr:last-child td {
   text-align: left;
   font-size: 13px;
   color: var(--muted);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .palette-results > div > button:hover,
@@ -3446,7 +3489,7 @@ tr:last-child td {
 
 .tool-call-sub {
   color: var(--muted);
-  font-family: "JetBrains Mono", "Geist Mono", "SFMono-Regular", monospace;
+  font-family: 'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', monospace;
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3520,7 +3563,7 @@ tr:last-child td {
 .diff-table {
   flex: 1;
   overflow: auto;
-  font-family: "JetBrains Mono", "Geist Mono", "SFMono-Regular", monospace;
+  font-family: 'JetBrains Mono', 'Geist Mono', 'SFMono-Regular', monospace;
   font-size: 12px;
   line-height: 1.75;
   padding: 8px 0 20px;
@@ -3584,7 +3627,7 @@ tr:last-child td {
   --chat-user: rgba(255, 255, 255, 0.055);
 }
 
-[data-theme="light"] {
+[data-theme='light'] {
   --sunken: #f4f4f6;
   --chat-user: rgba(10, 10, 14, 0.055);
 }
@@ -3781,12 +3824,16 @@ tr:last-child td {
   border-radius: 10px;
   background: var(--card);
   box-shadow: var(--shadow-card);
-  transition: background-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .catalog-card:hover {
   background: color-mix(in srgb, var(--card) 85%, var(--hover));
-  box-shadow: 0 0 0 1px var(--line-strong), 0 2px 6px rgba(0, 0, 0, 0.3);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    0 2px 6px rgba(0, 0, 0, 0.3);
 }
 
 .catalog-icon {
@@ -3987,7 +4034,7 @@ tr:last-child td {
   --hl-attr: #7ee787;
 }
 
-[data-theme="light"] {
+[data-theme='light'] {
   --hl-comment: #6e7781;
   --hl-string: #0a3069;
   --hl-keyword: #cf222e;
@@ -4049,7 +4096,9 @@ tr:last-child td {
   color: var(--muted);
   font-size: 12px;
   flex-shrink: 0;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .file-tab:hover {
@@ -4165,7 +4214,10 @@ tr:last-child td {
   color: var(--muted);
   background: var(--card);
   border: 1px solid var(--line);
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
 }
 
 .filter-pill:hover {
@@ -4272,7 +4324,9 @@ tr:last-child td {
   color: var(--muted);
   font-size: 12.5px;
   text-align: left;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .settings-nav-item:hover {

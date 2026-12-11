@@ -19,7 +19,18 @@ import {
   X,
 } from 'lucide-react';
 import { api, useResource } from './api';
-import { AsyncForm, Button, ConfirmDialog, Dialog, Empty, ErrorBox, Field, Loading, PageHead, toast } from './components';
+import {
+  AsyncForm,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  Empty,
+  ErrorBox,
+  Field,
+  Loading,
+  PageHead,
+  toast,
+} from './components';
 import { highlightLine } from './highlight';
 import { activeStates } from './model';
 import type { Snapshot, Task } from './types';
@@ -43,7 +54,9 @@ function buildFileTree(paths: string[]): TreeNode[] {
       const part = parts[i];
       acc = acc ? `${acc}/${part}` : part;
       const isFile = i === parts.length - 1;
-      let existing = level.find(node => node.name === part && node.kind === (isFile ? 'file' : 'dir'));
+      let existing = level.find(
+        node => node.name === part && node.kind === (isFile ? 'file' : 'dir')
+      );
       if (!existing) {
         existing = { name: part, path: acc, kind: isFile ? 'file' : 'dir', children: [] };
         level.push(existing);
@@ -151,7 +164,9 @@ export function Worktrees({
   return (
     <div className="page-content">
       <PageHead title="Workspaces" eyebrow="Isolamento de trabalho" />
-      <p className="page-description">Acompanhe o checkout principal e as worktrees preservadas para revisão.</p>
+      <p className="page-description">
+        Acompanhe o checkout principal e as worktrees preservadas para revisão.
+      </p>
       <section className="panel workspace-card">
         <span className="workspace-icon">
           <FolderGit2 size={25} />
@@ -189,7 +204,11 @@ export function Worktrees({
                   <small>{busy ? 'Em uso' : 'Preservada para revisão'}</small>
                 </div>
                 <div className="inline-actions">
-                  <Button icon={GitCompareArrows} title="Ver arquivos e alterações" onClick={() => openFiles(task)} />
+                  <Button
+                    icon={GitCompareArrows}
+                    title="Ver arquivos e alterações"
+                    onClick={() => openFiles(task)}
+                  />
                   <Button
                     icon={GitCommitHorizontal}
                     title="Fazer commit na branch da worktree"
@@ -218,8 +237,8 @@ export function Worktrees({
         <div>
           <h3>Revise antes de integrar</h3>
           <p>
-            As worktrees isolam arquivos e são preservadas ao terminar. Commits, merges e remoções continuam sob seu
-            controle.
+            As worktrees isolam arquivos e são preservadas ao terminar. Commits, merges e remoções
+            continuam sob seu controle.
           </p>
         </div>
       </section>
@@ -230,14 +249,21 @@ export function Worktrees({
             label="Fazer commit"
             icon={GitCommitHorizontal}
             submit={async form => {
-              const res = await api<{ commit: string }>(`worktrees/${encodeURIComponent(committing.id)}/commit`, 'POST', {
-                message: String(form.get('message') ?? ''),
-              });
+              const res = await api<{ commit: string }>(
+                `worktrees/${encodeURIComponent(committing.id)}/commit`,
+                'POST',
+                {
+                  message: String(form.get('message') ?? ''),
+                }
+              );
               setCommitting(null);
               toast(`Commit ${res.commit} criado na branch waveos/${committing.id}`, 'success');
             }}
           >
-            <Field label="Mensagem do commit" hint={`Será gravado na branch waveos/${committing.id}.`}>
+            <Field
+              label="Mensagem do commit"
+              hint={`Será gravado na branch waveos/${committing.id}.`}
+            >
               <input name="message" required autoFocus defaultValue={`feat: ${committing.title}`} />
             </Field>
           </AsyncForm>
@@ -272,7 +298,10 @@ export function Files({ data, task }: { data: Snapshot; task?: Task }) {
   const [mode, setMode] = useState<'files' | 'diff'>('files');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const suffix = task ? `?task=${encodeURIComponent(task.id)}` : '';
-  const { data: listing, error } = useResource<{ root: string; files: string[] }>(`files${suffix}`, 5000);
+  const { data: listing, error } = useResource<{ root: string; files: string[] }>(
+    `files${suffix}`,
+    5000
+  );
 
   const visibleFiles = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -332,12 +361,17 @@ export function Files({ data, task }: { data: Snapshot; task?: Task }) {
               onSelectFile={openFile}
             />
           )}
-          {listing && !listing.files.length && <p className="empty-table">Nenhum arquivo listado pelo Git.</p>}
+          {listing && !listing.files.length && (
+            <p className="empty-table">Nenhum arquivo listado pelo Git.</p>
+          )}
           {listing && listing.files.length > 0 && !visibleFiles.length && (
             <p className="empty-table">Nenhum arquivo corresponde ao filtro.</p>
           )}
         </div>
-        <button className={`tree-diff ${mode === 'diff' ? 'selected' : ''}`} onClick={() => setMode('diff')}>
+        <button
+          className={`tree-diff ${mode === 'diff' ? 'selected' : ''}`}
+          onClick={() => setMode('diff')}
+        >
           <GitCompareArrows size={15} />
           Alterações do workspace
         </button>
@@ -407,7 +441,12 @@ function parseUnifiedDiff(diff: string): ParsedDiffLine[] {
 
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git ')) {
-      result.push({ kind: 'file', oldLine: null, newLine: null, text: line.replace(/^diff --git /, '') });
+      result.push({
+        kind: 'file',
+        oldLine: null,
+        newLine: null,
+        text: line.replace(/^diff --git /, ''),
+      });
       continue;
     }
     if (
@@ -435,7 +474,12 @@ function parseUnifiedDiff(diff: string): ParsedDiffLine[] {
       result.push({ kind: 'removed', oldLine: oldNum++, newLine: null, text: line });
       continue;
     }
-    result.push({ kind: 'context', oldLine: oldNum ? oldNum++ : null, newLine: newNum ? newNum++ : null, text: line });
+    result.push({
+      kind: 'context',
+      oldLine: oldNum ? oldNum++ : null,
+      newLine: newNum ? newNum++ : null,
+      text: line,
+    });
   }
 
   return result;
@@ -444,9 +488,10 @@ function parseUnifiedDiff(diff: string): ParsedDiffLine[] {
 function Diff({ task }: { task?: Task }) {
   const { data, error } = useResource<{ diff: string; truncated: boolean; exit_code: number }>(
     `diff${task ? `?task=${encodeURIComponent(task.id)}` : ''}`,
-    2500,
+    2500
   );
-  const parsed = useMemo(() => (data?.diff ? parseUnifiedDiff(data.diff) : []), [data?.diff]);
+  const diffText = data?.diff;
+  const parsed = useMemo(() => (diffText ? parseUnifiedDiff(diffText) : []), [diffText]);
 
   return (
     <>
@@ -481,7 +526,7 @@ function Diff({ task }: { task?: Task }) {
 
 function Editor({ path, task, onClose }: { path: string; task?: Task; onClose: () => void }) {
   const { data, error } = useResource<{ path: string; content: string; redacted: boolean }>(
-    `file?path=${encodeURIComponent(path)}${task ? `&task=${encodeURIComponent(task.id)}` : ''}`,
+    `file?path=${encodeURIComponent(path)}${task ? `&task=${encodeURIComponent(task.id)}` : ''}`
   );
   const [value, setValue] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -660,7 +705,9 @@ export function Terminal({ data }: { data: Snapshot }) {
                     : `exit ${entry.exit_code}`}
               </small>
             </div>
-            <pre>{entry.output || (entry.state === 'running' ? 'Aguardando saída…' : 'Sem saída.')}</pre>
+            <pre>
+              {entry.output || (entry.state === 'running' ? 'Aguardando saída…' : 'Sem saída.')}
+            </pre>
             <small className="muted">{entry.cwd}</small>
           </article>
         ))}
@@ -679,7 +726,12 @@ export function Terminal({ data }: { data: Snapshot }) {
           autoComplete="off"
           spellCheck={false}
         />
-        <Button type="submit" tone="primary" disabled={running || !command.trim()} icon={ArrowUpRight}>
+        <Button
+          type="submit"
+          tone="primary"
+          disabled={running || !command.trim()}
+          icon={ArrowUpRight}
+        >
           Executar
         </Button>
       </form>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState } from 'react';
 import {
   Check,
   Download,
@@ -9,15 +9,14 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Store,
   Trash2,
   Unlink,
-} from "lucide-react";
-import { api } from "./api";
-import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, PageHead } from "./components";
-import { resourceIds } from "./model";
+} from 'lucide-react';
+import { api } from './api';
+import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, PageHead } from './components';
+import { resourceIds } from './model';
 import type {
   BrowsePage,
   CatalogEntry,
@@ -29,7 +28,7 @@ import type {
   SectionsResponse,
   Snapshot,
   TrustTier,
-} from "./types";
+} from './types';
 
 interface PendingInstall {
   source: string;
@@ -41,8 +40,8 @@ interface PendingInstall {
 }
 
 export function Marketplace({ data }: { data: Snapshot }) {
-  const [tab, setTab] = useState<"browse" | "installed">("browse");
-  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<'browse' | 'installed'>('browse');
+  const [query, setQuery] = useState('');
   const [sections, setSections] = useState<SectionsResponse | null>(null);
   const [page, setPage] = useState<BrowsePage | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,73 +54,105 @@ export function Marketplace({ data }: { data: Snapshot }) {
   const [oauthStatuses, setOAuthStatuses] = useState<Record<string, OAuthStatus[]>>({});
   const [oauthBusy, setOAuthBusy] = useState<string | null>(null);
 
-  const oauthExtNames = data.extensions
-    .filter((view) => view.extension.manifest.mcp_servers.some((s) => s.auth?.method === "oauth"))
-    .map((view) => view.extension.name)
-    .join(",");
+  const oauthExtensions = data.extensions.filter(view =>
+    view.extension.manifest.mcp_servers.some(s => s.auth?.method === 'oauth')
+  );
+  const oauthExtNames = oauthExtensions.map(view => view.extension.name).join(',');
 
-  async function loadOAuthStatuses() {
-    const oauthViews = data.extensions.filter((view) =>
-      view.extension.manifest.mcp_servers.some((s) => s.auth?.method === "oauth"),
-    );
-    if (oauthViews.length === 0) {
-      setOAuthStatuses({});
-      return;
-    }
+  async function fetchOAuthStatuses(names: string[], profileId: string) {
+    if (names.length === 0) return {};
     const entries = await Promise.all(
-      oauthViews.map(async (view) => {
+      names.map(async name => {
         try {
           const list = await api<OAuthStatus[]>(
-            `extensions/${encodeURIComponent(view.extension.name)}/oauth/status?profile_id=${encodeURIComponent(data.active_profile)}`,
+            `extensions/${encodeURIComponent(name)}/oauth/status?profile_id=${encodeURIComponent(profileId)}`
           );
-          return [view.extension.name, list] as const;
+          return [name, list] as const;
         } catch {
-          return [view.extension.name, [] as OAuthStatus[]] as const;
+          return [name, [] as OAuthStatus[]] as const;
         }
-      }),
+      })
     );
-    setOAuthStatuses(Object.fromEntries(entries));
+    return Object.fromEntries(entries);
+  }
+
+  async function loadOAuthStatuses() {
+    const names = oauthExtNames ? oauthExtNames.split(',') : [];
+    const statuses = await fetchOAuthStatuses(names, data.active_profile);
+    setOAuthStatuses(statuses);
   }
 
   useEffect(() => {
-    if (tab !== "installed") return;
-    void loadOAuthStatuses();
-    const onFocus = () => {
-      void loadOAuthStatuses();
+    if (tab !== 'installed') return;
+    let cancelled = false;
+    const names = oauthExtNames ? oauthExtNames.split(',') : [];
+    const run = async () => {
+      const statuses = await fetchOAuthStatuses(names, data.active_profile);
+      if (!cancelled) setOAuthStatuses(statuses);
     };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    void run();
+    const onFocus = () => {
+      void run();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+    };
   }, [tab, data.active_profile, oauthExtNames]);
+
+  async function fetchCatalog(term: string) {
+    if (term.trim()) {
+      const res = await api<BrowsePage>(
+        `marketplace?q=${encodeURIComponent(term.trim())}&limit=100`
+      );
+      return { page: res, sections: null };
+    }
+    const res = await api<SectionsResponse>('marketplace/sections?per_section=6');
+    return { page: null, sections: res };
+  }
 
   async function loadCatalog(term: string) {
     try {
-      if (term.trim()) {
-        const res = await api<BrowsePage>(`marketplace?q=${encodeURIComponent(term.trim())}&limit=100`);
-        setPage(res);
-        setSections(null);
-      } else {
-        const res = await api<SectionsResponse>("marketplace/sections?per_section=6");
-        setSections(res);
-        setPage(null);
-      }
+      const result = await fetchCatalog(term);
+      setPage(result.page);
+      setSections(result.sections);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao carregar catálogo");
+      setError(err instanceof Error ? err.message : 'Falha ao carregar catálogo');
     }
   }
 
   useEffect(() => {
-    void loadCatalog(query);
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const result = await fetchCatalog(query);
+        if (!cancelled) {
+          setPage(result.page);
+          setSections(result.sections);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Falha ao carregar catálogo');
+        }
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
   }, [query, data.marketplace_sources.length]);
 
   async function refreshAll() {
     setBusy(true);
     setError(null);
     try {
-      await api("marketplace/refresh", "POST");
+      await api('marketplace/refresh', 'POST');
       await loadCatalog(query);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao atualizar catálogo");
+      setError(err instanceof Error ? err.message : 'Falha ao atualizar catálogo');
     } finally {
       setBusy(false);
     }
@@ -129,13 +160,14 @@ export function Marketplace({ data }: { data: Snapshot }) {
 
   async function inspectEntry(entry: CatalogEntry) {
     setError(null);
-    const artifact = typeof entry.payload.artifact_url === "string" ? entry.payload.artifact_url : "";
+    const artifact =
+      typeof entry.payload.artifact_url === 'string' ? entry.payload.artifact_url : '';
     if (!artifact) {
       setError(`Entrada ${entry.entry_id} não possui artifact_url instalável`);
       return;
     }
     try {
-      const preview = await api<ExtensionPreview>("extensions/preview-install", "POST", {
+      const preview = await api<ExtensionPreview>('extensions/preview-install', 'POST', {
         source: artifact,
         tier: entry.tier,
         expected_digest: entry.digest_sha256 || null,
@@ -149,19 +181,19 @@ export function Marketplace({ data }: { data: Snapshot }) {
         preview,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao inspecionar extensão");
+      setError(err instanceof Error ? err.message : 'Falha ao inspecionar extensão');
     }
   }
 
   async function toggleExtension(view: ExtensionView) {
     setError(null);
     try {
-      await api(`extensions/${encodeURIComponent(view.extension.name)}/enablement`, "PUT", {
+      await api(`extensions/${encodeURIComponent(view.extension.name)}/enablement`, 'PUT', {
         profile_id: data.active_profile,
         enabled: !view.enabled_for_active,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao alterar estado da extensão");
+      setError(err instanceof Error ? err.message : 'Falha ao alterar estado da extensão');
     }
   }
 
@@ -170,10 +202,10 @@ export function Marketplace({ data }: { data: Snapshot }) {
     try {
       await api(
         `extensions/${encodeURIComponent(view.extension.name)}?profile_id=${encodeURIComponent(data.active_profile)}`,
-        "DELETE",
+        'DELETE'
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao remover extensão");
+      setError(err instanceof Error ? err.message : 'Falha ao remover extensão');
     }
   }
 
@@ -183,11 +215,11 @@ export function Marketplace({ data }: { data: Snapshot }) {
     try {
       const result = await api<ExtensionProbeResult>(
         `extensions/${encodeURIComponent(view.extension.name)}/test?profile_id=${encodeURIComponent(data.active_profile)}`,
-        "POST",
+        'POST'
       );
       setProbeResult(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao testar conexão MCP");
+      setError(err instanceof Error ? err.message : 'Falha ao testar conexão MCP');
     } finally {
       setTestingName(null);
     }
@@ -200,11 +232,11 @@ export function Marketplace({ data }: { data: Snapshot }) {
     try {
       const res = await api<{ authorization_url: string }>(
         `extensions/${encodeURIComponent(extName)}/oauth/${encodeURIComponent(serverName)}/start?profile_id=${encodeURIComponent(data.active_profile)}`,
-        "POST",
+        'POST'
       );
-      window.open(res.authorization_url, "_blank", "noopener,noreferrer");
+      window.open(res.authorization_url, '_blank', 'noopener,noreferrer');
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao iniciar conexão OAuth");
+      setError(err instanceof Error ? err.message : 'Falha ao iniciar conexão OAuth');
     } finally {
       setOAuthBusy(null);
     }
@@ -217,11 +249,11 @@ export function Marketplace({ data }: { data: Snapshot }) {
     try {
       await api(
         `extensions/${encodeURIComponent(extName)}/oauth/${encodeURIComponent(serverName)}?profile_id=${encodeURIComponent(data.active_profile)}`,
-        "DELETE",
+        'DELETE'
       );
       await loadOAuthStatuses();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao desconectar OAuth");
+      setError(err instanceof Error ? err.message : 'Falha ao desconectar OAuth');
     } finally {
       setOAuthBusy(null);
     }
@@ -233,11 +265,14 @@ export function Marketplace({ data }: { data: Snapshot }) {
     <div className="page-content">
       <PageHead title="Marketplace" eyebrow={`Perfil ativo · ${data.active_profile}`}>
         <div className="view-toggle">
-          <button className={tab === "browse" ? "selected" : ""} onClick={() => setTab("browse")}>
+          <button className={tab === 'browse' ? 'selected' : ''} onClick={() => setTab('browse')}>
             <Store size={14} />
             Catálogo
           </button>
-          <button className={tab === "installed" ? "selected" : ""} onClick={() => setTab("installed")}>
+          <button
+            className={tab === 'installed' ? 'selected' : ''}
+            onClick={() => setTab('installed')}
+          >
             <Package size={14} />
             Instaladas ({data.extensions.length})
           </button>
@@ -246,23 +281,23 @@ export function Marketplace({ data }: { data: Snapshot }) {
           Instalar pacote
         </Button>
         <Button icon={RefreshCw} onClick={refreshAll} disabled={busy}>
-          {busy ? "Atualizando…" : "Atualizar"}
+          {busy ? 'Atualizando…' : 'Atualizar'}
         </Button>
       </PageHead>
       <ErrorBox message={error} />
-      {stale && tab === "browse" && (
+      {stale && tab === 'browse' && (
         <section className="info-panel">
           <ShieldAlert size={18} />
           <div>
             <h3>Catálogo em cache (desatualizado)</h3>
             <p>
-              Uma ou mais fontes estão desatualizadas ou indisponíveis. Clique em Atualizar ou verifique as fontes em
-              Configurações.
+              Uma ou mais fontes estão desatualizadas ou indisponíveis. Clique em Atualizar ou
+              verifique as fontes em Configurações.
             </p>
           </div>
         </section>
       )}
-      {tab === "browse" ? (
+      {tab === 'browse' ? (
         <>
           <div className="catalog-search">
             <Search size={15} />
@@ -270,7 +305,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
               aria-label="Buscar extensões no marketplace"
               placeholder="Buscar extensões, skills ou servidores MCP…"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={event => setQuery(event.target.value)}
             />
           </div>
           {page ? (
@@ -285,7 +320,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
                 </Empty>
               ) : (
                 <div className="card-grid">
-                  {page.items.map((entry) => (
+                  {page.items.map(entry => (
                     <EntryCard
                       key={`${entry.source}:${entry.entry_id}`}
                       entry={entry}
@@ -296,14 +331,14 @@ export function Marketplace({ data }: { data: Snapshot }) {
               )}
             </section>
           ) : sections && sections.sections.length > 0 ? (
-            sections.sections.map((section) => (
+            sections.sections.map(section => (
               <section className="catalog-section" key={section.id}>
                 <div className="catalog-section-head">
                   <h2>{section.label}</h2>
                   <span>{section.total}</span>
                 </div>
                 <div className="card-grid">
-                  {section.items.map((entry) => (
+                  {section.items.map(entry => (
                     <EntryCard
                       key={`${entry.source}:${entry.entry_id}`}
                       entry={entry}
@@ -315,7 +350,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
             ))
           ) : (
             <Empty icon={Store} title="Nenhuma fonte de catálogo carregada">
-              Adicione uma fonte v3 ou marketplace.json em Configurações ou instale um pacote local diretamente.
+              Adicione uma fonte v3 ou marketplace.json em Configurações ou instale um pacote local
+              diretamente.
             </Empty>
           )}
         </>
@@ -327,7 +363,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
           </div>
           {data.extensions.length === 0 ? (
             <Empty icon={Package} title="Nenhuma extensão instalada">
-              Instale extensões pelo catálogo ou a partir de um diretório local com extension.toml ou plugin.json.
+              Instale extensões pelo catálogo ou a partir de um diretório local com extension.toml
+              ou plugin.json.
             </Empty>
           ) : (
             <div className="table-scroll">
@@ -342,53 +379,55 @@ export function Marketplace({ data }: { data: Snapshot }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.extensions.map((view) => (
+                  {data.extensions.map(view => (
                     <tr key={view.extension.name}>
                       <td>
                         <strong>{view.extension.name}</strong>
                         <small className="mono">
-                          {" "}
+                          {' '}
                           v{view.extension.version} · {view.extension.tier}
                         </small>
                       </td>
                       <td className="mono">{view.extension.format}</td>
                       <td>
-                        {view.extension.manifest.skills.length} skills · {view.extension.manifest.mcp_servers.length}{" "}
-                        MCPs
+                        {view.extension.manifest.skills.length} skills ·{' '}
+                        {view.extension.manifest.mcp_servers.length} MCPs
                         {view.missing_required_inputs.length > 0 && (
-                          <small> · faltam inputs: {view.missing_required_inputs.join(", ")}</small>
+                          <small> · faltam inputs: {view.missing_required_inputs.join(', ')}</small>
                         )}
-                        {(oauthStatuses[view.extension.name] ?? []).map((st) => (
+                        {(oauthStatuses[view.extension.name] ?? []).map(st => (
                           <small key={st.server} className="mono">
-                            {" "}
-                            · OAuth {st.server}:{" "}
-                            {st.status === "connected"
-                              ? "conectado"
-                              : st.status === "expired"
-                                ? "expirado"
-                                : "desconectado"}
+                            {' '}
+                            · OAuth {st.server}:{' '}
+                            {st.status === 'connected'
+                              ? 'conectado'
+                              : st.status === 'expired'
+                                ? 'expirado'
+                                : 'desconectado'}
                           </small>
                         ))}
                       </td>
-                      <td>{view.enabled_for_active ? "Ativa" : "Inativa"}</td>
+                      <td>{view.enabled_for_active ? 'Ativa' : 'Inativa'}</td>
                       <td>
                         <div className="inline-actions">
                           <Button onClick={() => toggleExtension(view)}>
-                            {view.enabled_for_active ? "Desativar" : "Ativar"}
+                            {view.enabled_for_active ? 'Desativar' : 'Ativar'}
                           </Button>
                           {view.extension.manifest.mcp_servers
-                            .filter((server) => server.auth?.method === "oauth")
-                            .map((server) => {
+                            .filter(server => server.auth?.method === 'oauth')
+                            .map(server => {
                               const st = (oauthStatuses[view.extension.name] ?? []).find(
-                                (item) => item.server === server.name,
+                                item => item.server === server.name
                               );
                               const busyKey = `${view.extension.name}:${server.name}`;
-                              if (st?.status === "connected") {
+                              if (st?.status === 'connected') {
                                 return (
                                   <Button
                                     key={server.name}
                                     icon={Unlink}
-                                    onClick={() => disconnectOAuth(view.extension.name, server.name)}
+                                    onClick={() =>
+                                      disconnectOAuth(view.extension.name, server.name)
+                                    }
                                     disabled={oauthBusy === busyKey}
                                   >
                                     Desconectar
@@ -403,10 +442,10 @@ export function Marketplace({ data }: { data: Snapshot }) {
                                   disabled={oauthBusy === busyKey}
                                 >
                                   {oauthBusy === busyKey
-                                    ? "Conectando…"
-                                    : st?.status === "expired"
-                                      ? "Reconectar"
-                                      : "Conectar"}
+                                    ? 'Conectando…'
+                                    : st?.status === 'expired'
+                                      ? 'Reconectar'
+                                      : 'Conectar'}
                                 </Button>
                               );
                             })}
@@ -416,7 +455,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
                               onClick={() => testExtension(view)}
                               disabled={testingName === view.extension.name}
                             >
-                              {testingName === view.extension.name ? "Testando…" : "Testar"}
+                              {testingName === view.extension.name ? 'Testando…' : 'Testar'}
                             </Button>
                           )}
                           {view.extension.manifest.inputs.length > 0 && (
@@ -442,11 +481,11 @@ export function Marketplace({ data }: { data: Snapshot }) {
           <AsyncForm
             label="Inspecionar"
             icon={Search}
-            submit={async (form) => {
-              const source = String(form.get("source")).trim();
-              const tier = String(form.get("tier")) as TrustTier;
-              const digest = String(form.get("digest") || "").trim() || undefined;
-              const preview = await api<ExtensionPreview>("extensions/preview-install", "POST", {
+            submit={async form => {
+              const source = String(form.get('source')).trim();
+              const tier = String(form.get('tier')) as TrustTier;
+              const digest = String(form.get('digest') || '').trim() || undefined;
+              const preview = await api<ExtensionPreview>('extensions/preview-install', 'POST', {
                 source,
                 tier,
                 expected_digest: digest ?? null,
@@ -455,7 +494,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
               setPending({
                 source,
                 tier,
-                origin_source: "manual",
+                origin_source: 'manual',
                 origin_entry: preview.manifest.name,
                 expected_digest: digest,
                 preview,
@@ -479,24 +518,30 @@ export function Marketplace({ data }: { data: Snapshot }) {
         </Dialog>
       )}
       {pending && (
-        <Dialog title={`Instalar ${pending.preview.manifest.name}`} onClose={() => setPending(null)} wide>
+        <Dialog
+          title={`Instalar ${pending.preview.manifest.name}`}
+          onClose={() => setPending(null)}
+          wide
+        >
           <div className="dialog-body">
-            <p>{pending.preview.manifest.description || "Sem descrição."}</p>
+            <p>{pending.preview.manifest.description || 'Sem descrição.'}</p>
             <dl className="about-list">
               <dt>Versão / Formato</dt>
               <dd className="mono">
                 {pending.preview.manifest.version} · {pending.preview.manifest.format}
               </dd>
               <dt>Skills</dt>
-              <dd>{pending.preview.manifest.skills.map((s) => s.name).join(", ") || "Nenhuma"}</dd>
+              <dd>{pending.preview.manifest.skills.map(s => s.name).join(', ') || 'Nenhuma'}</dd>
               <dt>Servidores MCP</dt>
-              <dd>{pending.preview.manifest.mcp_servers.map((s) => s.name).join(", ") || "Nenhum"}</dd>
+              <dd>
+                {pending.preview.manifest.mcp_servers.map(s => s.name).join(', ') || 'Nenhum'}
+              </dd>
               <dt>Agentes</dt>
-              <dd>{resourceIds(pending.preview.manifest.resources, "agent")}</dd>
+              <dd>{resourceIds(pending.preview.manifest.resources, 'agent')}</dd>
               <dt>Loops</dt>
-              <dd>{resourceIds(pending.preview.manifest.resources, "loop")}</dd>
+              <dd>{resourceIds(pending.preview.manifest.resources, 'loop')}</dd>
               <dt>Conexões exigidas</dt>
-              <dd>{pending.preview.required_connections?.join(", ") || "Nenhuma"}</dd>
+              <dd>{pending.preview.required_connections?.join(', ') || 'Nenhuma'}</dd>
               {pending.preview.manifest.requires_waveos && (
                 <>
                   <dt>Requer WaveOS</dt>
@@ -523,15 +568,15 @@ export function Marketplace({ data }: { data: Snapshot }) {
           <AsyncForm
             label="Confirmar instalação"
             icon={Download}
-            submit={async (form) => {
+            submit={async form => {
               const inputs: Record<string, string> = {};
               const secrets: Record<string, string> = {};
               for (const spec of pending.preview.manifest.inputs) {
-                const raw = String(form.get(`input:${spec.id}`) || "").trim();
+                const raw = String(form.get(`input:${spec.id}`) || '').trim();
                 if (!raw) continue;
-                if (spec.kind === "secret") {
-                  const mode = String(form.get(`mode:${spec.id}`) || "secret");
-                  if (mode === "secret") {
+                if (spec.kind === 'secret') {
+                  const mode = String(form.get(`mode:${spec.id}`) || 'secret');
+                  if (mode === 'secret') {
                     secrets[spec.id] = raw;
                   } else {
                     inputs[spec.id] = raw;
@@ -540,25 +585,25 @@ export function Marketplace({ data }: { data: Snapshot }) {
                   inputs[spec.id] = raw;
                 }
               }
-              await api("extensions", "POST", {
+              await api('extensions', 'POST', {
                 source: pending.source,
                 tier: pending.tier,
                 origin_source: pending.origin_source,
                 origin_entry: pending.origin_entry,
                 expected_digest: pending.expected_digest ?? null,
                 confirm_review_digest: pending.preview.review_digest,
-                allow_unverified: form.get("allow_unverified") === "on",
+                allow_unverified: form.get('allow_unverified') === 'on',
                 profile_id: data.active_profile,
                 enabled: true,
                 inputs,
                 secrets,
               });
               setPending(null);
-              setTab("installed");
+              setTab('installed');
             }}
           >
-            {pending.preview.manifest.inputs.map((spec) =>
-              spec.kind === "secret" ? (
+            {pending.preview.manifest.inputs.map(spec =>
+              spec.kind === 'secret' ? (
                 <SecretInputField
                   key={spec.id}
                   spec={spec}
@@ -567,10 +612,10 @@ export function Marketplace({ data }: { data: Snapshot }) {
                   currentValue={null}
                 />
               ) : (
-                <Field key={spec.id} label={`${spec.label}${spec.required ? " *" : ""}`}>
+                <Field key={spec.id} label={`${spec.label}${spec.required ? ' *' : ''}`}>
                   <input name={`input:${spec.id}`} required={spec.required} />
                 </Field>
-              ),
+              )
             )}
             {pending.preview.requires_unverified_opt_in && (
               <label className="setting-switch">
@@ -585,43 +630,46 @@ export function Marketplace({ data }: { data: Snapshot }) {
         </Dialog>
       )}
       {configuring && (
-        <Dialog title={`Inputs · ${configuring.extension.name}`} onClose={() => setConfiguring(null)}>
+        <Dialog
+          title={`Inputs · ${configuring.extension.name}`}
+          onClose={() => setConfiguring(null)}
+        >
           <AsyncForm
             label="Salvar inputs"
             icon={Check}
-            submit={async (form) => {
+            submit={async form => {
               for (const spec of configuring.extension.manifest.inputs) {
-                const raw = String(form.get(`cfg:${spec.id}`) || "").trim();
+                const raw = String(form.get(`cfg:${spec.id}`) || '').trim();
                 if (!raw) continue;
-                if (spec.kind === "secret") {
-                  const mode = String(form.get(`cfg-mode:${spec.id}`) || "secret");
-                  if (mode === "secret") {
+                if (spec.kind === 'secret') {
+                  const mode = String(form.get(`cfg-mode:${spec.id}`) || 'secret');
+                  if (mode === 'secret') {
                     await api(
                       `extensions/${encodeURIComponent(configuring.extension.name)}/secrets/${encodeURIComponent(spec.id)}`,
-                      "PUT",
-                      { profile_id: data.active_profile, value: raw },
+                      'PUT',
+                      { profile_id: data.active_profile, value: raw }
                     );
                   } else {
                     await api(
                       `extensions/${encodeURIComponent(configuring.extension.name)}/inputs/${encodeURIComponent(spec.id)}`,
-                      "PUT",
-                      { profile_id: data.active_profile, value: raw },
+                      'PUT',
+                      { profile_id: data.active_profile, value: raw }
                     );
                   }
                 } else {
                   await api(
                     `extensions/${encodeURIComponent(configuring.extension.name)}/inputs/${encodeURIComponent(spec.id)}`,
-                    "PUT",
-                    { profile_id: data.active_profile, value: raw },
+                    'PUT',
+                    { profile_id: data.active_profile, value: raw }
                   );
                 }
               }
               setConfiguring(null);
             }}
           >
-            {configuring.extension.manifest.inputs.map((spec) => {
-              const current = configuring.inputs.find((i) => i.input_id === spec.id)?.value ?? null;
-              if (spec.kind === "secret") {
+            {configuring.extension.manifest.inputs.map(spec => {
+              const current = configuring.inputs.find(i => i.input_id === spec.id)?.value ?? null;
+              if (spec.kind === 'secret') {
                 return (
                   <SecretInputField
                     key={spec.id}
@@ -633,8 +681,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
                 );
               }
               return (
-                <Field key={spec.id} label={`${spec.label}${spec.required ? " *" : ""}`}>
-                  <input name={`cfg:${spec.id}`} defaultValue={current ?? ""} />
+                <Field key={spec.id} label={`${spec.label}${spec.required ? ' *' : ''}`}>
+                  <input name={`cfg:${spec.id}`} defaultValue={current ?? ''} />
                 </Field>
               );
             })}
@@ -642,18 +690,22 @@ export function Marketplace({ data }: { data: Snapshot }) {
         </Dialog>
       )}
       {probeResult && (
-        <Dialog title={`Conexão MCP · ${probeResult.extension}`} onClose={() => setProbeResult(null)} wide>
-          {probeResult.servers.map((server) => (
+        <Dialog
+          title={`Conexão MCP · ${probeResult.extension}`}
+          onClose={() => setProbeResult(null)}
+          wide
+        >
+          {probeResult.servers.map(server => (
             <section className="panel" key={server.name}>
               <div className="section-title">
                 <strong>{server.name}</strong>
-                <span className="mono">{server.ok ? "Conectado" : "Falha"}</span>
+                <span className="mono">{server.ok ? 'Conectado' : 'Falha'}</span>
               </div>
               {server.ok ? (
                 <>
                   <p className="mono">
-                    {server.server_name || "MCP"} · protocolo {server.protocol_version || "desconhecido"} ·{" "}
-                    {server.tools.length} ferramentas
+                    {server.server_name || 'MCP'} · protocolo{' '}
+                    {server.protocol_version || 'desconhecido'} · {server.tools.length} ferramentas
                   </p>
                   {server.tools.length > 0 && (
                     <div className="table-scroll">
@@ -665,10 +717,10 @@ export function Marketplace({ data }: { data: Snapshot }) {
                           </tr>
                         </thead>
                         <tbody>
-                          {server.tools.map((tool) => (
+                          {server.tools.map(tool => (
                             <tr key={tool.name}>
                               <td className="mono">{tool.name}</td>
-                              <td>{tool.description || "—"}</td>
+                              <td>{tool.description || '—'}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -677,7 +729,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
                   )}
                 </>
               ) : (
-                <ErrorBox message={server.error || "Não foi possível conectar ao servidor MCP."} />
+                <ErrorBox message={server.error || 'Não foi possível conectar ao servidor MCP.'} />
               )}
             </section>
           ))}
@@ -698,37 +750,43 @@ function SecretInputField({
   modeName: string;
   currentValue: string | null;
 }) {
-  const isStoredSecret = Boolean(currentValue?.startsWith("secret:"));
-  const [mode, setMode] = useState<"secret" | "env">(currentValue && !isStoredSecret ? "env" : "secret");
+  const isStoredSecret = Boolean(currentValue?.startsWith('secret:'));
+  const [mode, setMode] = useState<'secret' | 'env'>(
+    currentValue && !isStoredSecret ? 'env' : 'secret'
+  );
   return (
     <Field
-      label={`${spec.label}${spec.required ? " *" : ""}`}
+      label={`${spec.label}${spec.required ? ' *' : ''}`}
       hint={
-        mode === "secret"
+        mode === 'secret'
           ? isStoredSecret
-            ? "Token salvo no Keychain. Preencha apenas para substituir."
-            : "O valor será armazenado no Keychain do sistema (nunca salvo em texto puro no SQLite)."
-          : "Informe apenas o NOME da variável de ambiente já exportada para o daemon."
+            ? 'Token salvo no Keychain. Preencha apenas para substituir.'
+            : 'O valor será armazenado no Keychain do sistema (nunca salvo em texto puro no SQLite).'
+          : 'Informe apenas o NOME da variável de ambiente já exportada para o daemon.'
       }
     >
       <div className="inline-actions">
-        <select name={modeName} value={mode} onChange={(event) => setMode(event.target.value as "secret" | "env")}>
+        <select
+          name={modeName}
+          value={mode}
+          onChange={event => setMode(event.target.value as 'secret' | 'env')}
+        >
           <option value="secret">Keychain (token)</option>
           <option value="env">Variável de ambiente</option>
         </select>
-        {mode === "secret" ? (
+        {mode === 'secret' ? (
           <input
             name={inputName}
             type="password"
             autoComplete="off"
-            placeholder={isStoredSecret ? "•••••••• (mantém atual se vazio)" : "Cole o token aqui"}
+            placeholder={isStoredSecret ? '•••••••• (mantém atual se vazio)' : 'Cole o token aqui'}
           />
         ) : (
           <input
             name={inputName}
             className="mono"
-            defaultValue={(!isStoredSecret && currentValue) || spec.default_env || ""}
-            placeholder={spec.default_env || "EXEMPLO_API_KEY"}
+            defaultValue={(!isStoredSecret && currentValue) || spec.default_env || ''}
+            placeholder={spec.default_env || 'EXEMPLO_API_KEY'}
           />
         )}
       </div>
@@ -740,14 +798,14 @@ function EntryCard({ entry, onInspect }: { entry: CatalogEntry; onInspect: () =>
   return (
     <article className="catalog-card">
       <div className="catalog-icon">
-        {entry.tier === "unverified" ? <ShieldAlert size={18} /> : <Package size={18} />}
+        {entry.tier === 'unverified' ? <ShieldAlert size={18} /> : <Package size={18} />}
       </div>
       <div className="catalog-body">
         <div className="catalog-title">
           <strong>{entry.name}</strong>
           <span className="catalog-category">{entry.category}</span>
         </div>
-        <p>{entry.description || "Sem descrição."}</p>
+        <p>{entry.description || 'Sem descrição.'}</p>
       </div>
       <Button icon={Download} onClick={onInspect}>
         Instalar

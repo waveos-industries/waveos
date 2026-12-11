@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p .artifacts
-          make dependencies web-typecheck web-test assets-check hooks-check workflow-check 2>&1 | tee .artifacts/ci.log
+          make dependencies web-fmt web-lint web-typecheck web-test assets-check hooks-check workflow-check 2>&1 | tee .artifacts/ci.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: failure()
         with:

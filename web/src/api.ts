@@ -1,11 +1,16 @@
-import { useEffect, useState } from "react";
-import type { Snapshot, Task } from "./types";
+import { useEffect, useState } from 'react';
+import type { Snapshot, Task } from './types';
 
-export async function api<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  signal?: AbortSignal
+): Promise<T> {
   const response = await fetch(`/api/${path}`, {
     method,
     signal,
-    headers: { "Content-Type": "application/json", "X-WaveOS-Client": "web" },
+    headers: { 'Content-Type': 'application/json', 'X-WaveOS-Client': 'web' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const raw = await response.text();
@@ -20,18 +25,24 @@ export async function api<T>(path: string, method = "GET", body?: unknown, signa
 }
 
 export function useResource<T>(path: string, interval = 0) {
-  const [state, setState] = useState<{ data: T | null; error: string | null }>({ data: null, error: null });
+  const [state, setState] = useState<{ data: T | null; error: string | null }>({
+    data: null,
+    error: null,
+  });
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let disposed = false;
     async function load() {
       try {
-        const data = await api<T>(path, "GET", undefined, controller.signal);
+        const data = await api<T>(path, 'GET', undefined, controller.signal);
         if (!disposed) setState({ data, error: null });
       } catch (error) {
         if (!disposed)
-          setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Falha na conexão" }));
+          setState(previous => ({
+            ...previous,
+            error: error instanceof Error ? error.message : 'Falha na conexão',
+          }));
       }
       if (!disposed && interval) timer = setTimeout(load, interval);
     }
@@ -52,28 +63,28 @@ export function useSnapshot() {
   useEffect(() => {
     const controller = new AbortController();
     let disposed = false;
-    api<Snapshot>("snapshot", "GET", undefined, controller.signal)
-      .then((value) => {
-        if (!disposed) setData((previous) => previous ?? value);
+    api<Snapshot>('snapshot', 'GET', undefined, controller.signal)
+      .then(value => {
+        if (!disposed) setData(previous => previous ?? value);
       })
-      .catch((error) => {
+      .catch(error => {
         if (!disposed) setError(String(error));
       });
-    const source = new EventSource("/api/events");
+    const source = new EventSource('/api/events');
     source.onopen = () => {
       setConnected(true);
       setError(null);
     };
-    source.addEventListener("snapshot", (event) => {
+    source.addEventListener('snapshot', event => {
       try {
         setData(JSON.parse(event.data) as Snapshot);
         setConnected(true);
         setError(null);
       } catch {
-        setError("Resposta inválida do servidor");
+        setError('Resposta inválida do servidor');
       }
     });
-    source.addEventListener("problem", (event) => setError((event as MessageEvent).data));
+    source.addEventListener('problem', event => setError((event as MessageEvent).data));
     source.onerror = () => setConnected(false);
     return () => {
       disposed = true;
@@ -82,15 +93,15 @@ export function useSnapshot() {
     };
   }, []);
   function upsert(task: Task) {
-    setData((previous) =>
+    setData(previous =>
       previous
         ? {
             ...previous,
-            tasks: previous.tasks.some((item) => item.id === task.id)
-              ? previous.tasks.map((item) => (item.id === task.id ? task : item))
+            tasks: previous.tasks.some(item => item.id === task.id)
+              ? previous.tasks.map(item => (item.id === task.id ? task : item))
               : [...previous.tasks, task],
           }
-        : previous,
+        : previous
     );
   }
   return { data, connected, error, upsert };

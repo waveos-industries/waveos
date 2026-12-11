@@ -1,0 +1,12 @@
+target/
+node_modules/
+web/node_modules/
+crates/wave-daemon/assets/
+Cargo.lock
+bun.lock
+web/bun.lock
+.artifacts/
+.audits/
+.waveos/
+.husky/_/
+.DS_Store

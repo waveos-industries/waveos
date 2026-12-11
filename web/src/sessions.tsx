@@ -51,7 +51,9 @@ const priorityWeight: Record<Priority, number> = {
 };
 
 function byPriority(a: Task, b: Task) {
-  return (priorityWeight[b.priority ?? 'medium'] ?? 2) - (priorityWeight[a.priority ?? 'medium'] ?? 2);
+  return (
+    (priorityWeight[b.priority ?? 'medium'] ?? 2) - (priorityWeight[a.priority ?? 'medium'] ?? 2)
+  );
 }
 
 export function transformTimelineEvents(events: readonly Event[]): Event[] {
@@ -104,7 +106,9 @@ export function Sessions({
   const [isList, setList] = useState(list);
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [showArchived, setShowArchived] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'attention' | 'active' | 'blocked' | 'done' | 'parked'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'attention' | 'active' | 'blocked' | 'done' | 'parked'
+  >('all');
 
   const doneIds = new Set(data.tasks.filter(t => t.state === 'Done').map(t => t.id));
   const pendingDeps = (task: Task) => task.dependencies.filter(dep => !doneIds.has(dep)).length;
@@ -191,11 +195,19 @@ export function Sessions({
           <kbd>⌘ K</kbd>
         </label>
         <label className="compact-check">
-          <input type="checkbox" checked={onlyOpen} onChange={event => setOnlyOpen(event.target.checked)} />
+          <input
+            type="checkbox"
+            checked={onlyOpen}
+            onChange={event => setOnlyOpen(event.target.checked)}
+          />
           Ocultar canceladas
         </label>
         <label className="compact-check">
-          <input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)} />
+          <input
+            type="checkbox"
+            checked={showArchived}
+            onChange={event => setShowArchived(event.target.checked)}
+          />
           Arquivadas
         </label>
         <Button icon={Plus} tone="primary" onClick={create}>
@@ -209,8 +221,14 @@ export function Sessions({
             {(
               [
                 ['all', `Todas (${visibleTasks.length})`],
-                ['attention', `Precisa de você (${visibleTasks.filter(t => t.state === 'NeedsYou').length})`],
-                ['active', `Em execução (${visibleTasks.filter(t => activeStates.includes(t.state)).length})`],
+                [
+                  'attention',
+                  `Precisa de você (${visibleTasks.filter(t => t.state === 'NeedsYou').length})`,
+                ],
+                [
+                  'active',
+                  `Em execução (${visibleTasks.filter(t => activeStates.includes(t.state)).length})`,
+                ],
                 [
                   'blocked',
                   `Bloqueadas (${visibleTasks.filter(t => t.state === 'Planned' && pendingDeps(t) > 0).length})`,
@@ -277,7 +295,9 @@ export function Sessions({
           {columns
             .filter(column => !onlyOpen || column.id !== 'canceled')
             .map(column => {
-              const items = tasks.filter(task => (column.states as readonly string[]).includes(task.state));
+              const items = tasks.filter(task =>
+                (column.states as readonly string[]).includes(task.state)
+              );
               return (
                 <section className={`board-column ${column.color}`} key={column.id}>
                   <header>
@@ -319,18 +339,15 @@ export function Sessions({
                               <Bot size={12} />
                             </span>
                             {task.agent
-                              ? data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent
+                              ? (data.agents.find(agent => agent.id === task.agent)?.name ??
+                                task.agent)
                               : task.tier === 'fast'
                                 ? 'Fast tier'
                                 : task.tier === 'deep'
                                   ? 'Deep tier'
                                   : 'Automático'}
                           </span>
-                          <span>
-                            {task.attempts
-                              ? `${task.attempts} tent.`
-                              : 'Aguardando'}
-                          </span>
+                          <span>{task.attempts ? `${task.attempts} tent.` : 'Aguardando'}</span>
                         </div>
                       </button>
                     ))}
@@ -366,9 +383,15 @@ function EvidenceCard({ evidence }: { evidence: Evidence }) {
     <details className={`evidence ${evidence.exit_code === 0 ? 'passed' : 'failed'}`}>
       <summary>
         <FileCheck2 size={16} />
-        <span>{evidence.phase === 'before' ? 'Verificação inicial' : `Verificação · tentativa ${evidence.attempt}`}</span>
+        <span>
+          {evidence.phase === 'before'
+            ? 'Verificação inicial'
+            : `Verificação · tentativa ${evidence.attempt}`}
+        </span>
         <span className="spacer" />
-        <span>{evidence.exit_code === 0 ? 'Passou' : `Saída ${evidence.exit_code ?? 'interrompida'}`}</span>
+        <span>
+          {evidence.exit_code === 0 ? 'Passou' : `Saída ${evidence.exit_code ?? 'interrompida'}`}
+        </span>
         <ChevronDown size={14} />
       </summary>
       <div>
@@ -479,9 +502,8 @@ export function SessionDetail({
   if (!detail) return error ? <ErrorBox message={error} /> : <Loading />;
   const task = data.tasks.find(item => item.id === id) ?? detail.task;
   const events = transformTimelineEvents(detail.events);
-  const contextUsage = [...detail.events].reverse().find(event => event.kind === 'context_usage')?.payload as
-    | { used: number; size: number; percent: number }
-    | undefined;
+  const contextUsage = [...detail.events].reverse().find(event => event.kind === 'context_usage')
+    ?.payload as { used: number; size: number; percent: number } | undefined;
   const canRewind = !activeStates.includes(task.state) && task.state !== 'Canceled';
 
   async function action(name: string) {
@@ -502,7 +524,10 @@ export function SessionDetail({
 
   async function toggleArchive() {
     try {
-      await api(task.archived ? `tasks/${id}/restore` : `tasks/${id}`, task.archived ? 'POST' : 'DELETE');
+      await api(
+        task.archived ? `tasks/${id}/restore` : `tasks/${id}`,
+        task.archived ? 'POST' : 'DELETE'
+      );
       toast(task.archived ? 'Tarefa restaurada' : 'Tarefa arquivada', 'success');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -568,7 +593,7 @@ export function SessionDetail({
             ? 'Mensagem na fila; será enviada quando a execução terminar'
             : 'Mensagem enviada ao turno em andamento'
           : 'Instrução enviada ao agente',
-        'success',
+        'success'
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -593,12 +618,21 @@ export function SessionDetail({
               <Button icon={Pencil} title="Editar tarefa" onClick={() => edit(task)} />
             )}
             {!activeStates.includes(task.state) && task.attempts > 0 && (
-              <Button icon={GitFork} title="Bifurcar esta conversa em outra tarefa" disabled={busy} onClick={() => void forkTask()}>
+              <Button
+                icon={GitFork}
+                title="Bifurcar esta conversa em outra tarefa"
+                disabled={busy}
+                onClick={() => void forkTask()}
+              >
                 Bifurcar
               </Button>
             )}
             {!activeStates.includes(task.state) && (
-              <Button icon={History} title="Tirar do quadro principal" onClick={() => void togglePark()}>
+              <Button
+                icon={History}
+                title="Tirar do quadro principal"
+                onClick={() => void togglePark()}
+              >
                 {task.parked ? 'Retomar' : 'Depois'}
               </Button>
             )}
@@ -613,7 +647,12 @@ export function SessionDetail({
               </Button>
             )}
             {activeStates.includes(task.state) && (
-              <Button icon={Square} tone="danger" disabled={busy} onClick={() => void action('cancel')}>
+              <Button
+                icon={Square}
+                tone="danger"
+                disabled={busy}
+                onClick={() => void action('cancel')}
+              >
                 Parar
               </Button>
             )}
@@ -648,19 +687,31 @@ export function SessionDetail({
               </article>
 
               {events
-                .filter(event => ['user_message', 'agent_summary', 'agent_chunk', 'tool_activity'].includes(event.kind))
+                .filter(event =>
+                  ['user_message', 'agent_summary', 'agent_chunk', 'tool_activity'].includes(
+                    event.kind
+                  )
+                )
                 .map(event =>
                   event.kind === 'user_message' ? (
                     <article className="message message-user" key={event.seq}>
                       <div className="user-bubble">
                         <Markdown
-                          content={typeof event.payload === 'string' ? event.payload : JSON.stringify(event.payload)}
+                          content={
+                            typeof event.payload === 'string'
+                              ? event.payload
+                              : JSON.stringify(event.payload)
+                          }
                         />
                         {canRewind && (
                           <div className="inline-actions">
                             {rewindSeq === event.seq ? (
                               <>
-                                <Button tone="danger" disabled={busy} onClick={() => void rewindTo(event.seq)}>
+                                <Button
+                                  tone="danger"
+                                  disabled={busy}
+                                  onClick={() => void rewindTo(event.seq)}
+                                >
                                   Confirmar (não restaura arquivos)
                                 </Button>
                                 <Button tone="quiet" onClick={() => setRewindSeq(null)}>
@@ -668,7 +719,11 @@ export function SessionDetail({
                                 </Button>
                               </>
                             ) : (
-                              <Button icon={Undo2} tone="quiet" onClick={() => setRewindSeq(event.seq)}>
+                              <Button
+                                icon={Undo2}
+                                tone="quiet"
+                                onClick={() => setRewindSeq(event.seq)}
+                              >
                                 Voltar até aqui
                               </Button>
                             )}
@@ -677,9 +732,16 @@ export function SessionDetail({
                       </div>
                     </article>
                   ) : event.kind === 'tool_activity' ? (
-                    <ToolCallCard key={event.seq} payload={event.payload} createdAt={event.created_at} />
+                    <ToolCallCard
+                      key={event.seq}
+                      payload={event.payload}
+                      createdAt={event.created_at}
+                    />
                   ) : (
-                    <article className={`message ${event.kind === 'agent_chunk' ? 'chunk' : ''}`} key={event.seq}>
+                    <article
+                      className={`message ${event.kind === 'agent_chunk' ? 'chunk' : ''}`}
+                      key={event.seq}
+                    >
                       <div className="message-author">
                         <span className="avatar brand">
                           <Bot size={14} />
@@ -698,16 +760,22 @@ export function SessionDetail({
                         />
                       </div>
                     </article>
-                  ),
+                  )
                 )}
 
               {task.reason && (
                 <div className={`attention-panel ${task.state === 'NeedsYou' ? '' : 'neutral'}`}>
                   <ShieldCheck size={19} />
                   <div>
-                    <strong>{task.state === 'NeedsYou' ? 'Uma decisão precisa de você' : stateNames[task.state]}</strong>
+                    <strong>
+                      {task.state === 'NeedsYou'
+                        ? 'Uma decisão precisa de você'
+                        : stateNames[task.state]}
+                    </strong>
                     <p>{task.reason}</p>
-                    {task.permission_pending && <code className="break">{task.permission_pending}</code>}
+                    {task.permission_pending && (
+                      <code className="break">{task.permission_pending}</code>
+                    )}
                     {task.state === 'NeedsYou' && (
                       <Button icon={ShieldCheck} tone="attention" onClick={() => setApprove(true)}>
                         Revisar e aprovar
@@ -811,7 +879,11 @@ export function SessionDetail({
                     </Button>
                   )}
                   {activeStates.includes(task.state) && (
-                    <Button tone="quiet" disabled={sending || !draft.trim()} onClick={() => void sendMessage('queue')}>
+                    <Button
+                      tone="quiet"
+                      disabled={sending || !draft.trim()}
+                      onClick={() => void sendMessage('queue')}
+                    >
                       Enfileirar
                     </Button>
                   )}
@@ -840,7 +912,7 @@ export function SessionDetail({
           <dt>Agente</dt>
           <dd>
             {task.agent
-              ? data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent
+              ? (data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent)
               : task.tier === 'fast'
                 ? 'Fast tier'
                 : task.tier === 'deep'
@@ -910,7 +982,12 @@ export function SessionDetail({
         )}
 
         {(task.state === 'Planned' || task.state === 'NeedsYou') && (
-          <Button tone="danger quiet" icon={X} disabled={busy} onClick={() => void action('cancel')}>
+          <Button
+            tone="danger quiet"
+            icon={X}
+            disabled={busy}
+            onClick={() => void action('cancel')}
+          >
             Cancelar tarefa
           </Button>
         )}
@@ -967,7 +1044,9 @@ export function SessionDetail({
                 <p>A autorização vale uma vez, para esta ação neste workspace.</p>
               </div>
             )}
-            <p className="muted">A aprovação libera a tarefa. Clique em Executar quando estiver pronto.</p>
+            <p className="muted">
+              A aprovação libera a tarefa. Clique em Executar quando estiver pronto.
+            </p>
           </AsyncForm>
         </Dialog>
       )}

@@ -4,24 +4,45 @@ import { join, resolve } from 'node:path';
 import { execute, temporary } from '../workflow';
 
 const script = resolve(import.meta.dir, '../release.ts');
-const commit = 'a'.repeat(40), version = '0.1.0';
+const commit = 'a'.repeat(40),
+  version = '0.1.0';
 function prepare(root: string) {
-  mkdirSync(join(root, 'bin')); mkdirSync(join(root, 'remote'));
+  mkdirSync(join(root, 'bin'));
+  mkdirSync(join(root, 'remote'));
   const body = '## 0.1.0\n\n- **Fixture** (fix; fixture)\n\n  Local I/O fixture.\n';
   writeFileSync(join(root, 'RELEASE_BODY.md'), body);
   for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-apple-darwin']) {
-    const stage = join(root, target); mkdirSync(stage);
-    for (const file of ['wave', 'wave-daemon', 'LICENSE']) writeFileSync(join(stage, file), 'fixture');
+    const stage = join(root, target);
+    mkdirSync(stage);
+    for (const file of ['wave', 'wave-daemon', 'LICENSE'])
+      writeFileSync(join(stage, file), 'fixture');
     writeFileSync(join(stage, 'RELEASE_NOTES.md'), body);
     const metadata = { commit, version, target, publishable: true };
     writeFileSync(join(stage, 'release.json'), JSON.stringify(metadata));
     const archive = `waveos-v${version}-${target}.tar.gz`;
-    execute('tar', ['-czf', join(root, archive), '-C', stage, 'wave', 'wave-daemon', 'LICENSE', 'RELEASE_NOTES.md', 'release.json']);
-    const sha256 = new Bun.CryptoHasher('sha256').update(readFileSync(join(root, archive))).digest('hex');
-    writeFileSync(join(root, `receipt-${target}.json`), JSON.stringify({ ...metadata, archive, sha256 }));
+    execute('tar', [
+      '-czf',
+      join(root, archive),
+      '-C',
+      stage,
+      'wave',
+      'wave-daemon',
+      'LICENSE',
+      'RELEASE_NOTES.md',
+      'release.json',
+    ]);
+    const sha256 = new Bun.CryptoHasher('sha256')
+      .update(readFileSync(join(root, archive)))
+      .digest('hex');
+    writeFileSync(
+      join(root, `receipt-${target}.json`),
+      JSON.stringify({ ...metadata, archive, sha256 })
+    );
   }
   writeFileSync(join(root, 'state.json'), JSON.stringify({ tag: commit, release: null }));
-  writeFileSync(join(root, 'bin/gh'), `#!/usr/bin/env bun
+  writeFileSync(
+    join(root, 'bin/gh'),
+    `#!/usr/bin/env bun
 import {readFileSync,writeFileSync,copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 const root=process.env.FIXTURE_REMOTE;
@@ -41,19 +62,33 @@ else if(args[1]==='download') copyFileSync(join(root,'remote',option('--pattern'
 else if(args[1]==='edit') state.release.draft=false;
 else process.exit(1);
 writeFileSync(path,JSON.stringify(state));
-`);
+`
+  );
   chmodSync(join(root, 'bin/gh'), 0o755);
 }
 function publish(root: string) {
-  return Bun.spawnSync(['bun', script, 'publish', version, root, commit], { env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH, GITHUB_REPOSITORY: 'fixture/repo', GITHUB_REF: 'refs/heads/main', RELEASE_PUBLISH: 'true', FIXTURE_REMOTE: root }, stdout: 'pipe', stderr: 'pipe' });
+  return Bun.spawnSync(['bun', script, 'publish', version, root, commit], {
+    env: {
+      ...process.env,
+      PATH: join(root, 'bin') + ':' + process.env.PATH,
+      GITHUB_REPOSITORY: 'fixture/repo',
+      GITHUB_REF: 'refs/heads/main',
+      RELEASE_PUBLISH: 'true',
+      FIXTURE_REMOTE: root,
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
 }
 
 test('publication retries accept identical remote assets and reject changed bytes', () => {
   temporary(root => {
     prepare(root);
-    const first = publish(root); expect(first.exitCode).toBe(0);
+    const first = publish(root);
+    expect(first.exitCode).toBe(0);
     const state = JSON.parse(readFileSync(join(root, 'state.json'), 'utf8'));
-    expect(state.release.draft).toBe(false); expect(state.release.assets).toHaveLength(3);
+    expect(state.release.draft).toBe(false);
+    expect(state.release.assets).toHaveLength(3);
     expect(publish(root).exitCode).toBe(0);
     writeFileSync(join(root, 'remote', state.release.assets[0].name), 'conflicting remote bytes');
     expect(publish(root).exitCode).toBe(1);

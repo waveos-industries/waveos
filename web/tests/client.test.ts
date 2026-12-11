@@ -1,14 +1,26 @@
 import { describe, expect, test } from 'bun:test';
 import fixture from '../../docs/api/fixtures/agent-platform.json';
-import { errorMessage, follow, parseEnvelope, parseOverview, type EventSourceLike } from '../src/client';
+import {
+  errorMessage,
+  follow,
+  parseEnvelope,
+  parseOverview,
+  type EventSourceLike,
+} from '../src/client';
 import { statusSummary } from '../src/model';
 
 class FakeSource implements EventSourceLike {
   closed = false;
   private listeners = new Map<string, (event: { data: string }) => void>();
-  addEventListener(name: string, listener: (event: { data: string }) => void) { this.listeners.set(name, listener); }
-  emit(name: string, value: unknown) { this.listeners.get(name)?.({ data: JSON.stringify(value) }); }
-  close() { this.closed = true; }
+  addEventListener(name: string, listener: (event: { data: string }) => void) {
+    this.listeners.set(name, listener);
+  }
+  emit(name: string, value: unknown) {
+    this.listeners.get(name)?.({ data: JSON.stringify(value) });
+  }
+  close() {
+    this.closed = true;
+  }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -20,17 +32,29 @@ async function start() {
   let loads = 0;
   await follow({
     signal: controller.signal,
-    load: async () => { loads += 1; return fixture.overview; },
-    open: after => { cursors.push(after); const source = new FakeSource(); sources.push(source); return source; },
+    load: async () => {
+      loads += 1;
+      return fixture.overview;
+    },
+    open: after => {
+      cursors.push(after);
+      const source = new FakeSource();
+      sources.push(source);
+      return source;
+    },
     onOverview: () => {},
-    onError: message => { throw new Error(message); },
+    onError: message => {
+      throw new Error(message);
+    },
   });
   return { controller, sources, cursors, loads: () => loads };
 }
 
 describe('client contract', () => {
   test('accepts the payloads the server publishes', () => {
-    expect(statusSummary(parseOverview(fixture.overview).runs[0].status)).toBe('Aguardando sua aprovação');
+    expect(statusSummary(parseOverview(fixture.overview).runs[0].status)).toBe(
+      'Aguardando sua aprovação'
+    );
     expect(parseEnvelope(fixture.page.events[0])?.sequence).toBe(7);
     expect(errorMessage(fixture.error, 'x')).toBe('Unknown run: RUN-missing');
     expect(() => parseOverview({ ...fixture.overview, schema_version: 2 })).toThrow();

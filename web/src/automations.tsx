@@ -1,7 +1,17 @@
 import { useState } from 'react';
 import { Clock3, Pause, Play, Plus, Save, Timer, Trash2 } from 'lucide-react';
 import { api } from './api';
-import { AsyncForm, Button, ConfirmDialog, Dialog, Empty, ErrorBox, Field, PageHead, toast } from './components';
+import {
+  AsyncForm,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  Empty,
+  ErrorBox,
+  Field,
+  PageHead,
+  toast,
+} from './components';
 import { firingSummary, usd } from './model';
 import type { Schedule, ScheduleHistory, Snapshot } from './types';
 
@@ -58,8 +68,8 @@ export function Automations({ data }: { data: Snapshot }) {
         </Button>
       </PageHead>
       <p className="page-description">
-        Repita uma tarefa com intervalo e orçamento definidos. As automações funcionam enquanto a interface Rust estiver
-        em execução.
+        Repita uma tarefa com intervalo e orçamento definidos. As automações funcionam enquanto a
+        interface Rust estiver em execução.
       </p>
       <ErrorBox message={error} />
       {data.schedules.length ? (
@@ -79,8 +89,8 @@ export function Automations({ data }: { data: Snapshot }) {
                     (schedule.interval_secs >= 3600
                       ? `${schedule.interval_secs / 3600} h`
                       : `${schedule.interval_secs / 60} min`)}
-                  {schedule.loop_id ? ` · Loop ${schedule.loop_id}` : ''} · {schedule.runs} / {schedule.max_runs}{' '}
-                  execuções
+                  {schedule.loop_id ? ` · Loop ${schedule.loop_id}` : ''} · {schedule.runs} /{' '}
+                  {schedule.max_runs} execuções
                 </p>
                 <small>
                   {schedule.enabled
@@ -135,7 +145,13 @@ export function Automations({ data }: { data: Snapshot }) {
             }}
           >
             <Field label="Nome">
-              <input name="title" required autoFocus defaultValue={editing.title} placeholder="Ex.: verificar regressões" />
+              <input
+                name="title"
+                required
+                autoFocus
+                defaultValue={editing.title}
+                placeholder="Ex.: verificar regressões"
+              />
             </Field>
             {!editing.loop_id && (
               <Field label="Tarefa modelo">
@@ -150,7 +166,14 @@ export function Automations({ data }: { data: Snapshot }) {
             )}
             <div className="form-grid">
               <Field label="Intervalo em minutos">
-                <input name="minutes" type="number" min="1" max="1440" required defaultValue={editing.interval_secs / 60} />
+                <input
+                  name="minutes"
+                  type="number"
+                  min="1"
+                  max="1440"
+                  required
+                  defaultValue={editing.interval_secs / 60}
+                />
               </Field>
               <Field label="Máximo de execuções">
                 <input
@@ -181,7 +204,8 @@ export function Automations({ data }: { data: Snapshot }) {
               <span>Ativar execução automática com estas condições</span>
             </label>
             <p className="muted">
-              As repetições não exigem um teste inicial falhando. O comando da tarefa modelo será executado novamente.
+              As repetições não exigem um teste inicial falhando. O comando da tarefa modelo será
+              executado novamente.
             </p>
             {data.schedules.some(schedule => schedule.id === editing.id) && (
               <Button tone="danger quiet" icon={Trash2} onClick={() => setConfirmDelete(editing)}>
@@ -222,7 +246,9 @@ export function Automations({ data }: { data: Snapshot }) {
                   <li key={firing.id}>
                     <strong>{new Date(firing.scheduled_at * 1000).toLocaleString('pt-BR')}</strong>{' '}
                     {firingSummary(firing)}
-                    {firing.started_at ? ` · início ${new Date(firing.started_at * 1000).toLocaleString('pt-BR')}` : ''}
+                    {firing.started_at
+                      ? ` · início ${new Date(firing.started_at * 1000).toLocaleString('pt-BR')}`
+                      : ''}
                   </li>
                 ))}
               </ul>

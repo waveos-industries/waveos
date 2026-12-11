@@ -42,8 +42,8 @@ export function Instances({ agents }: { agents: Agent[] }) {
         </div>
         <div className="padded-panel">
           <p className="panel-lead">
-            Cada verificação lê apenas os caminhos aprovados. Sem novidades, nenhum modelo é chamado. Qualquer escrita
-            precisa da sua aprovação.
+            Cada verificação lê apenas os caminhos aprovados. Sem novidades, nenhum modelo é
+            chamado. Qualquer escrita precisa da sua aprovação.
           </p>
           {instances && instances.length > 0 && (
             <div className="instance-list">
@@ -51,12 +51,16 @@ export function Instances({ agents }: { agents: Agent[] }) {
                 <div className="instance-item" key={instance.id}>
                   <div className="instance-row">
                     <div className="grow">
-                      <button className="text-link" onClick={() => setOpen(open === instance.id ? null : instance.id)}>
+                      <button
+                        className="text-link"
+                        onClick={() => setOpen(open === instance.id ? null : instance.id)}
+                      >
                         {instance.id}
                       </button>
                       <p className="instance-meta">
-                        {instance.agent_id} r{instance.definition_revision} · {instance.sources.join(', ')} · limite
-                        diário {usd(instance.daily_micros)} · {instance.enabled ? 'ativo' : 'pausado'}
+                        {instance.agent_id} r{instance.definition_revision} ·{' '}
+                        {instance.sources.join(', ')} · limite diário {usd(instance.daily_micros)} ·{' '}
+                        {instance.enabled ? 'ativo' : 'pausado'}
                       </p>
                     </div>
                     <div className="inline-actions">
@@ -64,8 +68,10 @@ export function Instances({ agents }: { agents: Agent[] }) {
                         icon={instance.enabled ? Pause : Play}
                         onClick={() =>
                           act(
-                            api(`instances/${instance.id}/enabled`, 'POST', { enabled: !instance.enabled }),
-                            instance.enabled ? 'Instância pausada' : 'Instância ativada',
+                            api(`instances/${instance.id}/enabled`, 'POST', {
+                              enabled: !instance.enabled,
+                            }),
+                            instance.enabled ? 'Instância pausada' : 'Instância ativada'
                           )
                         }
                       >
@@ -74,7 +80,12 @@ export function Instances({ agents }: { agents: Agent[] }) {
                       {instance.enabled && (
                         <Button
                           icon={RefreshCw}
-                          onClick={() => act(api(`instances/${instance.id}/check`, 'POST'), 'Verificação iniciada')}
+                          onClick={() =>
+                            act(
+                              api(`instances/${instance.id}/check`, 'POST'),
+                              'Verificação iniciada'
+                            )
+                          }
                         >
                           Verificar agora
                         </Button>
@@ -128,13 +139,34 @@ export function Instances({ agents }: { agents: Agent[] }) {
                 </Field>
                 <div className="form-grid">
                   <Field label="Intervalo em minutos">
-                    <input name="minutes" type="number" min="1" max="1440" defaultValue="60" required />
+                    <input
+                      name="minutes"
+                      type="number"
+                      min="1"
+                      max="1440"
+                      defaultValue="60"
+                      required
+                    />
                   </Field>
                   <Field label="Teto por verificação (USD)">
-                    <input name="check" type="number" min="0.01" step="0.01" defaultValue="0.10" required />
+                    <input
+                      name="check"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      defaultValue="0.10"
+                      required
+                    />
                   </Field>
                   <Field label="Teto diário UTC (USD)">
-                    <input name="daily" type="number" min="0.01" step="0.01" defaultValue="1" required />
+                    <input
+                      name="daily"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      defaultValue="1"
+                      required
+                    />
                   </Field>
                 </div>
               </AsyncForm>
@@ -158,7 +190,8 @@ export function Instances({ agents }: { agents: Agent[] }) {
         </div>
         <div className="padded-panel">
           <p className="panel-lead">
-            Só notas marcadas entram no contexto dos agentes. Excluir remove do contexto e mantém o histórico.
+            Só notas marcadas entram no contexto dos agentes. Excluir remove do contexto e mantém o
+            histórico.
           </p>
           {notes && notes.length > 0 && (
             <div className="instance-list">
@@ -222,7 +255,10 @@ export function Instances({ agents }: { agents: Agent[] }) {
           confirmLabel="Excluir"
           tone="danger"
           onConfirm={() => {
-            act(api(`memory/${confirmNote.id}?revision=${confirmNote.revision}`, 'DELETE'), 'Nota excluída');
+            act(
+              api(`memory/${confirmNote.id}?revision=${confirmNote.revision}`, 'DELETE'),
+              'Nota excluída'
+            );
           }}
           onClose={() => setConfirmNote(null)}
         />
@@ -245,7 +281,8 @@ function Detail({
       <h3>Propostas</h3>
       {data.proposals.map(proposal => (
         <div className="instance-proposal" key={proposal.id}>
-          <strong>{proposal.action.title}</strong> · {proposal.status} · teto {usd(proposal.action.cost_micros)}
+          <strong>{proposal.action.title}</strong> · {proposal.status} · teto{' '}
+          {usd(proposal.action.cost_micros)}
           <pre>{proposal.action.prompt}</pre>
           <p className="mono">{JSON.stringify(proposal.action.verify)}</p>
           {proposal.status === 'pending' && (
@@ -253,14 +290,22 @@ function Detail({
               <Button
                 tone="primary"
                 onClick={() =>
-                  act(api(`proposals/${proposal.id}/approve`, 'POST', { revision: proposal.revision }), 'Proposta aprovada')
+                  act(
+                    api(`proposals/${proposal.id}/approve`, 'POST', {
+                      revision: proposal.revision,
+                    }),
+                    'Proposta aprovada'
+                  )
                 }
               >
                 Aprovar e executar
               </Button>
               <Button
                 onClick={() =>
-                  act(api(`proposals/${proposal.id}/reject`, 'POST', { revision: proposal.revision }), 'Proposta rejeitada')
+                  act(
+                    api(`proposals/${proposal.id}/reject`, 'POST', { revision: proposal.revision }),
+                    'Proposta rejeitada'
+                  )
                 }
               >
                 Rejeitar
@@ -273,8 +318,8 @@ function Detail({
       <ul>
         {data.checkins.map(checkin => (
           <li key={checkin.id}>
-            {new Date(checkin.created_at * 1000).toLocaleString('pt-BR')} · {checkinSummary(checkin)} ·{' '}
-            {usd(checkin.spent_micros ?? checkin.reserved_micros)}
+            {new Date(checkin.created_at * 1000).toLocaleString('pt-BR')} ·{' '}
+            {checkinSummary(checkin)} · {usd(checkin.spent_micros ?? checkin.reserved_micros)}
             {checkin.report && <pre>{checkin.report}</pre>}
           </li>
         ))}

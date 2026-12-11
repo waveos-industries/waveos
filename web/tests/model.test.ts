@@ -1,5 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import { command, filtered, loopStatus, references, usd, activeStates, firingSummary, checkinSummary, idPattern, instanceAgents } from '../src/model';
+import {
+  command,
+  filtered,
+  loopStatus,
+  references,
+  usd,
+  activeStates,
+  firingSummary,
+  checkinSummary,
+  idPattern,
+  instanceAgents,
+} from '../src/model';
 import type { Task } from '../src/types';
 
 describe('host-controlled task inputs', () => {
@@ -13,7 +24,10 @@ describe('host-controlled task inputs', () => {
     for (const invalid of ['[]', '[""]', '["cargo",123]']) expect(() => command(invalid)).toThrow();
   });
   test('searches task titles and ids with locale-insensitive casing', () => {
-    const tasks = [{ id: 'TASK-1', title: 'Revisar API', prompt: 'Critérios' }, { id: 'TASK-2', title: 'Outro', prompt: '' }] as Task[];
+    const tasks = [
+      { id: 'TASK-1', title: 'Revisar API', prompt: 'Critérios' },
+      { id: 'TASK-2', title: 'Outro', prompt: '' },
+    ] as Task[];
     expect(filtered(tasks, 'api').map(task => task.id)).toEqual(['TASK-1']);
     expect(filtered(tasks, 'TASK-2').map(task => task.id)).toEqual(['TASK-2']);
   });
@@ -38,11 +52,15 @@ describe('loop status', () => {
 });
 
 test('a firing history line shows disposition, retries and skipped times', () => {
-  expect(firingSummary({ status: 'failed', missed: 2, attempts: 3, target_id: null, error: 'capacity' })).toBe('Falhou · 3 tentativa(s) com falha · 2 horário(s) pulado(s) · capacity');
+  expect(
+    firingSummary({ status: 'failed', missed: 2, attempts: 3, target_id: null, error: 'capacity' })
+  ).toBe('Falhou · 3 tentativa(s) com falha · 2 horário(s) pulado(s) · capacity');
 });
 
 test('a failed check-in says its items will be read again', () => {
-  expect(checkinSummary({ outcome: 'failed', items: ['inbox/a.md'] })).toBe('Falhou; os itens serão lidos de novo · inbox/a.md');
+  expect(checkinSummary({ outcome: 'failed', items: ['inbox/a.md'] })).toBe(
+    'Falhou; os itens serão lidos de novo · inbox/a.md'
+  );
 });
 
 describe('identifier fields', () => {

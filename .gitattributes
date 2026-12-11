@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.sql text eol=lf
+*.sh text eol=lf
+
+crates/wave-daemon/assets/** linguist-generated=true
+Cargo.lock linguist-generated=true
+bun.lock linguist-generated=true
+web/bun.lock linguist-generated=true

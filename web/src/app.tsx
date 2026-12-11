@@ -28,7 +28,17 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { api, useResource, useSnapshot } from './api';
-import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, Loading, ToastHost, toast } from './components';
+import {
+  AsyncForm,
+  Button,
+  Dialog,
+  Empty,
+  ErrorBox,
+  Field,
+  Loading,
+  ToastHost,
+  toast,
+} from './components';
 import { Dashboard } from './dashboard';
 import { Sessions, SessionDetail } from './sessions';
 import { TaskForm } from './task-form';
@@ -38,7 +48,7 @@ import { Automations } from './automations';
 import { Budget, Settings, PlanDialog } from './settings';
 import { Files, Terminal, Worktrees } from './workspace';
 import { filtered } from './model';
-import type { Snapshot, Tab, Task, View } from './types';
+import type { Tab, Task, View } from './types';
 
 const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] = [
   { id: 'home', title: 'Visão geral', icon: Home },
@@ -60,21 +70,22 @@ function loadLayout(): { tabs: Tab[]; active: string; split: boolean } {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem('waveos.layout') || 'null');
     if (parsed && typeof parsed === 'object' && 'tabs' in parsed && Array.isArray(parsed.tabs)) {
-      const tabs = parsed.tabs.filter(
-        (tab): tab is Tab =>
-          Boolean(
-            tab &&
-              typeof tab === 'object' &&
-              typeof tab.key === 'string' &&
-              typeof tab.title === 'string' &&
-              views.some(view => view.id === tab.view),
-          ),
+      const tabs = parsed.tabs.filter((tab): tab is Tab =>
+        Boolean(
+          tab &&
+          typeof tab === 'object' &&
+          typeof tab.key === 'string' &&
+          typeof tab.title === 'string' &&
+          views.some(view => view.id === tab.view)
+        )
       );
       if (tabs.length) {
         return {
           tabs,
           active:
-            'active' in parsed && typeof parsed.active === 'string' && tabs.some(tab => tab.key === parsed.active)
+            'active' in parsed &&
+            typeof parsed.active === 'string' &&
+            tabs.some(tab => tab.key === parsed.active)
               ? parsed.active
               : tabs[0].key,
           split: false,
@@ -116,7 +127,9 @@ export function App() {
   const [planning, setPlanning] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
-  const [theme, setTheme] = useState(() => (localStorage.getItem('waveos.theme') === 'light' ? 'light' : 'dark'));
+  const [theme, setTheme] = useState(() =>
+    localStorage.getItem('waveos.theme') === 'light' ? 'light' : 'dark'
+  );
   const [accent, setAccent] = useState<'orange' | 'emerald' | 'teal'>(() => {
     const saved = localStorage.getItem('waveos.accent');
     return saved === 'emerald' || saved === 'teal' || saved === 'orange' ? saved : 'orange';
@@ -189,7 +202,9 @@ export function App() {
     setLayout(previous => ({
       ...previous,
       active: tab.key,
-      tabs: previous.tabs.some(item => item.key === tab.key) ? previous.tabs : [...previous.tabs, tab],
+      tabs: previous.tabs.some(item => item.key === tab.key)
+        ? previous.tabs
+        : [...previous.tabs, tab],
     }));
   }
 
@@ -228,8 +243,12 @@ export function App() {
   function toggleSplit() {
     setLayout(previous =>
       previous.tabs.length < 2
-        ? { tabs: [...previous.tabs, { key: 'sessions', view: 'sessions', title: 'Sessões' }], active: previous.active, split: true }
-        : { ...previous, split: !previous.split },
+        ? {
+            tabs: [...previous.tabs, { key: 'sessions', view: 'sessions', title: 'Sessões' }],
+            active: previous.active,
+            split: true,
+          }
+        : { ...previous, split: !previous.split }
     );
   }
 
@@ -237,7 +256,9 @@ export function App() {
   const secondary = layout.split ? layout.tabs.find(tab => tab.key !== active.key) : undefined;
   const needs = data?.tasks.filter(task => task.state === 'NeedsYou').length ?? 0;
   const running =
-    data?.tasks.filter(task => ['Slicing', 'Routing', 'InProgress', 'Verifying'].includes(task.state)).length ?? 0;
+    data?.tasks.filter(task =>
+      ['Slicing', 'Routing', 'InProgress', 'Verifying'].includes(task.state)
+    ).length ?? 0;
 
   const paletteActions: PaletteAction[] = [
     ...views
@@ -275,7 +296,9 @@ export function App() {
       : []),
   ];
 
-  const safePaletteIndex = paletteActions.length ? Math.min(paletteIndex, paletteActions.length - 1) : 0;
+  const safePaletteIndex = paletteActions.length
+    ? Math.min(paletteIndex, paletteActions.length - 1)
+    : 0;
 
   function surface(tab: Tab) {
     if (!data) {
@@ -313,7 +336,9 @@ export function App() {
     }
     switch (tab.view) {
       case 'home':
-        return <Dashboard data={data} open={open} navigate={navigate} create={() => setCreating(true)} />;
+        return (
+          <Dashboard data={data} open={open} navigate={navigate} create={() => setCreating(true)} />
+        );
       case 'sessions':
         return <Sessions data={data} open={open} create={() => setCreating(true)} />;
       case 'tasks':
@@ -338,7 +363,9 @@ export function App() {
   }
 
   return (
-    <div className={`shell ${railExpanded ? 'rail-expanded' : ''} ${draggingSplit ? 'resizing-split' : ''}`}>
+    <div
+      className={`shell ${railExpanded ? 'rail-expanded' : ''} ${draggingSplit ? 'resizing-split' : ''}`}
+    >
       <a href="#workspace" className="skip-link">
         Ir para o conteúdo
       </a>
@@ -505,7 +532,9 @@ export function App() {
                 return;
               }
               event.preventDefault();
-              const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+              const tabs = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+              );
               const current = tabs.indexOf(event.target as HTMLButtonElement);
               const index =
                 event.key === 'Home'
@@ -521,9 +550,12 @@ export function App() {
               const Icon =
                 tab.task && tab.view === 'sessions'
                   ? MessageSquare
-                  : views.find(view => view.id === tab.view)?.icon ?? Home;
+                  : (views.find(view => view.id === tab.view)?.icon ?? Home);
               return (
-                <div className={`desktop-tab ${active.key === tab.key ? 'active' : ''}`} key={tab.key}>
+                <div
+                  className={`desktop-tab ${active.key === tab.key ? 'active' : ''}`}
+                  key={tab.key}
+                >
                   <button
                     role="tab"
                     id={`tab-${tab.key}`}
@@ -535,7 +567,11 @@ export function App() {
                     <Icon size={14} />
                     <span>{tab.title}</span>
                   </button>
-                  <button className="close-tab" aria-label={`Fechar aba ${tab.title}`} onClick={() => closeTab(tab.key)}>
+                  <button
+                    className="close-tab"
+                    aria-label={`Fechar aba ${tab.title}`}
+                    onClick={() => closeTab(tab.key)}
+                  >
                     <X size={12} />
                   </button>
                 </div>
@@ -566,7 +602,11 @@ export function App() {
 
         {error && data && <ErrorBox message={error} />}
 
-        <div className={`window-stage ${secondary ? 'split' : ''}`} id="window-content" ref={stageRef}>
+        <div
+          className={`window-stage ${secondary ? 'split' : ''}`}
+          id="window-content"
+          ref={stageRef}
+        >
           {layout.tabs.map(tab => {
             const isPrimary = tab.key === active.key;
             const isSecondary = tab.key === secondary?.key;
@@ -667,7 +707,9 @@ export function App() {
                   setPaletteIndex(previous => (previous + 1) % paletteActions.length);
                 } else if (event.key === 'ArrowUp') {
                   event.preventDefault();
-                  setPaletteIndex(previous => (previous - 1 + paletteActions.length) % paletteActions.length);
+                  setPaletteIndex(
+                    previous => (previous - 1 + paletteActions.length) % paletteActions.length
+                  );
                 } else if (event.key === 'Enter') {
                   event.preventDefault();
                   paletteActions[safePaletteIndex]?.run();
@@ -676,10 +718,13 @@ export function App() {
             />
           </div>
           <div className="palette-results" role="listbox" aria-label="Resultados da busca">
-            {paletteActions.some(item => item.group === 'app') && <p className="eyebrow">Aplicativos</p>}
+            {paletteActions.some(item => item.group === 'app') && (
+              <p className="eyebrow">Aplicativos</p>
+            )}
             {paletteActions.map((item, index) => {
               const showTasksHeader =
-                item.group === 'task' && (index === 0 || paletteActions[index - 1]?.group !== 'task');
+                item.group === 'task' &&
+                (index === 0 || paletteActions[index - 1]?.group !== 'task');
               const Icon = item.icon;
               return (
                 <div key={item.key}>
@@ -741,10 +786,18 @@ interface RegisteredProject {
   exists: boolean;
 }
 
-function ProjectsDialog({ onClose, onActivated }: { onClose: () => void; onActivated: () => void }) {
+function ProjectsDialog({
+  onClose,
+  onActivated,
+}: {
+  onClose: () => void;
+  onActivated: () => void;
+}) {
   const [refresh, setRefresh] = useState(0);
   const [activating, setActivating] = useState<string | null>(null);
-  const { data, error } = useResource<{ projects: RegisteredProject[]; active_path: string }>(`projects?r=${refresh}`);
+  const { data, error } = useResource<{ projects: RegisteredProject[]; active_path: string }>(
+    `projects?r=${refresh}`
+  );
   const projects = data?.projects ?? [];
 
   async function activate(project: RegisteredProject) {
@@ -774,8 +827,9 @@ function ProjectsDialog({ onClose, onActivated }: { onClose: () => void; onActiv
     <Dialog title="Projetos" onClose={onClose} wide>
       <div className="padded-panel">
         <p className="panel-lead">
-          Gerencie repositórios Git registrados em <code className="md-inline-code">~/.waveos/projects.json</code> ou
-          importe um novo projeto local.
+          Gerencie repositórios Git registrados em{' '}
+          <code className="md-inline-code">~/.waveos/projects.json</code> ou importe um novo projeto
+          local.
         </p>
         <ErrorBox message={error} />
         {!data && !error ? (

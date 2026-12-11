@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["unicorn", "typescript", "oxc", "react"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "no-unused-private-class-members": "error",
+    "no-debugger": "error",
+    "no-var": "error",
+    "eqeqeq": ["error", "always", { "null": "ignore" }],
+    "react/react-in-jsx-scope": "off",
+    "react/jsx-key": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "warn",
+    "typescript/no-explicit-any": "off"
+  },
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/target/**",
+    "crates/wave-daemon/assets/**",
+    ".artifacts/**",
+    ".audits/**",
+    ".waveos/**",
+    ".agents/**",
+    ".claude/**"
+  ]
+}

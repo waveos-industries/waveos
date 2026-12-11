@@ -1,5 +1,16 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { AlertCircle, Check, CheckCircle2, ChevronRight, Info, LoaderCircle, Plus, ShieldAlert, X, type LucideIcon } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Info,
+  LoaderCircle,
+  Plus,
+  ShieldAlert,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { stateNames, usd } from './model';
 import type { Priority, Task } from './types';
 
@@ -77,7 +88,11 @@ export function ToastHost() {
           <div key={item.id} className={`toast toast-${item.tone}`} role="status">
             <Icon size={15} />
             <span>{item.message}</span>
-            <button className="toast-close" aria-label="Fechar notificação" onClick={() => dismissToast(item.id)}>
+            <button
+              className="toast-close"
+              aria-label="Fechar notificação"
+              onClick={() => dismissToast(item.id)}
+            >
               <X size={13} />
             </button>
           </div>
@@ -202,7 +217,9 @@ export function Dialog({
 
   useEffect(() => {
     ref.current?.showModal();
-    ref.current?.querySelector<HTMLElement>('input:not([type="checkbox"]), textarea, select')?.focus();
+    ref.current
+      ?.querySelector<HTMLElement>('input:not([type="checkbox"]), textarea, select')
+      ?.focus();
   }, []);
 
   return (

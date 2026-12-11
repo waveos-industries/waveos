@@ -1,25 +1,25 @@
-import { useState } from "react";
-import { ArrowUpRight, Bot, Cpu, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react";
-import { api, useResource } from "./api";
-import { AsyncForm, Button, ConfirmDialog, Dialog, Field, PageHead, toast } from "./components";
-import { command, instanceAgents, references } from "./model";
-import type { Agent, Model, RuntimePreset, Snapshot, Tier } from "./types";
-import { Instances } from "./instances";
+import { useState } from 'react';
+import { ArrowUpRight, Bot, Cpu, Plus, Save, ShieldCheck, Trash2, Zap } from 'lucide-react';
+import { api, useResource } from './api';
+import { AsyncForm, Button, ConfirmDialog, Dialog, Field, PageHead, toast } from './components';
+import { command, instanceAgents, references } from './model';
+import type { Agent, Model, RuntimePreset, Snapshot, Tier } from './types';
+import { Instances } from './instances';
 
 export function allAgents(data: Snapshot): Agent[] {
   return [
     {
-      id: "fast",
-      name: "Fast tier",
-      description: "Resumos, status, documentação e tarefas mecânicas.",
-      tier: "fast",
+      id: 'fast',
+      name: 'Fast tier',
+      description: 'Resumos, status, documentação e tarefas mecânicas.',
+      tier: 'fast',
       model: data.config.models.fast,
     },
     {
-      id: "deep",
-      name: "Deep tier",
-      description: "Implementação, arquitetura e investigação de problemas.",
-      tier: "deep",
+      id: 'deep',
+      name: 'Deep tier',
+      description: 'Implementação, arquitetura e investigação de problemas.',
+      tier: 'deep',
       model: data.config.models.deep,
     },
     ...data.agents,
@@ -27,9 +27,14 @@ export function allAgents(data: Snapshot): Agent[] {
 }
 
 export function ready(model: Model) {
-  return model.transport === "acp"
+  return model.transport === 'acp'
     ? model.command.length > 0 || Boolean(model.runtime)
-    : Boolean(model.name && model.endpoint && model.input_micros_per_million && model.output_micros_per_million);
+    : Boolean(
+        model.name &&
+        model.endpoint &&
+        model.input_micros_per_million &&
+        model.output_micros_per_million
+      );
 }
 
 export function Agents({ data }: { data: Snapshot }) {
@@ -45,9 +50,9 @@ export function Agents({ data }: { data: Snapshot }) {
           onClick={() =>
             setEditing({
               id: `agent-${crypto.randomUUID().slice(0, 8)}`,
-              name: "",
-              description: "",
-              tier: "deep",
+              name: '',
+              description: '',
+              tier: 'deep',
               model: { ...data.config.models.deep },
             })
           }
@@ -56,33 +61,40 @@ export function Agents({ data }: { data: Snapshot }) {
         </Button>
       </PageHead>
       <p className="page-description">
-        Escolha quem executa cada tipo de trabalho. Os tiers padrão alimentam o roteamento automático.
+        Escolha quem executa cada tipo de trabalho. Os tiers padrão alimentam o roteamento
+        automático.
       </p>
       <div className="agent-grid">
-        {agents.map((agent) => (
+        {agents.map(agent => (
           <button className="agent-card" key={agent.id} onClick={() => setEditing(agent)}>
             <div className="agent-card-top">
-              <span className={`agent-face ${agent.tier === "fast" ? "purple" : "brand"}`}>
-                {agent.tier === "fast" ? <Zap size={24} strokeWidth={1.6} /> : <Bot size={24} strokeWidth={1.6} />}
+              <span className={`agent-face ${agent.tier === 'fast' ? 'purple' : 'brand'}`}>
+                {agent.tier === 'fast' ? (
+                  <Zap size={24} strokeWidth={1.6} />
+                ) : (
+                  <Bot size={24} strokeWidth={1.6} />
+                )}
               </span>
-              <span className={`connection-pill ${ready(agent.model) ? "configured" : ""}`}>
+              <span className={`connection-pill ${ready(agent.model) ? 'configured' : ''}`}>
                 <i />
-                {ready(agent.model) ? "Configurado" : "Configurar"}
+                {ready(agent.model) ? 'Configurado' : 'Configurar'}
               </span>
               <ArrowUpRight size={14} />
             </div>
             <h2>{agent.name}</h2>
-            <p>{agent.description || "Agente personalizado para suas tarefas."}</p>
+            <p>{agent.description || 'Agente personalizado para suas tarefas.'}</p>
             <div className="agent-model">
               <Cpu size={14} />
               <span>
                 {agent.model.name ||
-                  (agent.model.transport === "acp" ? "Modelo padrão do agente" : "Modelo não definido")}
+                  (agent.model.transport === 'acp'
+                    ? 'Modelo padrão do agente'
+                    : 'Modelo não definido')}
               </span>
             </div>
             <footer>
-              <span>{agent.model.transport === "acp" ? "CLI · ACP" : "API · HTTP"}</span>
-              <span>{agent.tier === "fast" ? "Fast tier" : "Deep tier"}</span>
+              <span>{agent.model.transport === 'acp' ? 'CLI · ACP' : 'API · HTTP'}</span>
+              <span>{agent.tier === 'fast' ? 'Fast tier' : 'Deep tier'}</span>
               {agent.revision && <span>Revisão {agent.revision}</span>}
             </footer>
           </button>
@@ -95,13 +107,13 @@ export function Agents({ data }: { data: Snapshot }) {
         <div>
           <h3>
             {data.config.policy.strict_budget
-              ? "Orçamento estrito ativado"
-              : "Execução ACP com contabilidade consultiva"}
+              ? 'Orçamento estrito ativado'
+              : 'Execução ACP com contabilidade consultiva'}
           </h3>
           <p>
             {data.config.policy.strict_budget
-              ? "Chamadas HTTP reservam orçamento antes da execução. ACP exige desativar o modo estrito nas configurações, pois o protocolo não garante um teto financeiro."
-              : "Para agentes ACP, tokens e gastos não são medidos pelo WaveOS. O timeout e o limite de tentativas permanecem ativos."}
+              ? 'Chamadas HTTP reservam orçamento antes da execução. ACP exige desativar o modo estrito nas configurações, pois o protocolo não garante um teto financeiro.'
+              : 'Para agentes ACP, tokens e gastos não são medidos pelo WaveOS. O timeout e o limite de tentativas permanecem ativos.'}
           </p>
         </div>
       </section>
@@ -114,60 +126,65 @@ export function Agents({ data }: { data: Snapshot }) {
 function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
   const [transport, setTransport] = useState(agent.model.transport);
   const [launch, setLaunch] = useState(JSON.stringify(agent.model.command));
-  const [runtime, setRuntime] = useState(agent.model.runtime ?? "");
-  const presets = useResource<RuntimePreset[]>("runtimes").data ?? [];
-  const selected = presets.find((preset) => preset.id === runtime);
+  const [runtime, setRuntime] = useState(agent.model.runtime ?? '');
+  const presets = useResource<RuntimePreset[]>('runtimes').data ?? [];
+  const selected = presets.find(preset => preset.id === runtime);
   const [models, setModels] = useState<{ id: string; name: string; current: boolean }[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const predefined = agent.id === "fast" || agent.id === "deep";
+  const predefined = agent.id === 'fast' || agent.id === 'deep';
 
   return (
     <>
-      <Dialog title={agent.name || "Novo agente"} onClose={close} wide>
+      <Dialog title={agent.name || 'Novo agente'} onClose={close} wide>
         <AsyncForm
           label="Salvar agente"
           icon={Save}
-          submit={async (form) => {
+          submit={async form => {
             const model: Model = {
               transport,
-              name: String(form.get("model") ?? ""),
-              runtime: transport === "acp" ? runtime : "",
+              name: String(form.get('model') ?? ''),
+              runtime: transport === 'acp' ? runtime : '',
               command:
-                transport === "acp" ? (runtime ? [] : command(String(form.get("command")))) : agent.model.command,
-              endpoint: transport === "openai" ? String(form.get("endpoint")) : agent.model.endpoint,
-              api_key_env: String(form.get("api_key_env") ?? agent.model.api_key_env),
+                transport === 'acp'
+                  ? runtime
+                    ? []
+                    : command(String(form.get('command')))
+                  : agent.model.command,
+              endpoint:
+                transport === 'openai' ? String(form.get('endpoint')) : agent.model.endpoint,
+              api_key_env: String(form.get('api_key_env') ?? agent.model.api_key_env),
               input_micros_per_million:
-                transport === "openai"
-                  ? Math.round(Number(form.get("input_price")) * 1_000_000)
+                transport === 'openai'
+                  ? Math.round(Number(form.get('input_price')) * 1_000_000)
                   : agent.model.input_micros_per_million,
               output_micros_per_million:
-                transport === "openai"
-                  ? Math.round(Number(form.get("output_price")) * 1_000_000)
+                transport === 'openai'
+                  ? Math.round(Number(form.get('output_price')) * 1_000_000)
                   : agent.model.output_micros_per_million,
-              max_output_tokens: Number(form.get("max_output")),
+              max_output_tokens: Number(form.get('max_output')),
             };
             const behavior = predefined
               ? {}
               : {
-                  instructions: String(form.get("instructions") ?? ""),
-                  skills: references(String(form.get("skills") ?? "")),
-                  mcp_servers: references(String(form.get("mcp_servers") ?? "")),
-                  connections: references(String(form.get("connections") ?? "")),
+                  instructions: String(form.get('instructions') ?? ''),
+                  skills: references(String(form.get('skills') ?? '')),
+                  mcp_servers: references(String(form.get('mcp_servers') ?? '')),
+                  connections: references(String(form.get('connections') ?? '')),
                   limits: {
-                    max_attempts: Number(form.get("max_attempts")) || null,
+                    max_attempts: Number(form.get('max_attempts')) || null,
                     timeout_secs: agent.limits?.timeout_secs ?? null,
                   },
                 };
-            await api(`agents/${agent.id}`, "PUT", {
+            await api(`agents/${agent.id}`, 'PUT', {
               ...agent,
               ...behavior,
-              name: predefined ? agent.name : String(form.get("name")),
-              description: String(form.get("description") ?? agent.description),
-              tier: predefined ? agent.tier : (form.get("tier") as Tier),
+              name: predefined ? agent.name : String(form.get('name')),
+              description: String(form.get('description') ?? agent.description),
+              tier: predefined ? agent.tier : (form.get('tier') as Tier),
               model,
             });
-            toast("Agente salvo", "success");
+            toast('Agente salvo', 'success');
             close();
           }}
         >
@@ -194,20 +211,25 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
             </>
           )}
           <Field label="Conexão">
-            <select value={transport} onChange={(event) => setTransport(event.target.value as Model["transport"])}>
+            <select
+              value={transport}
+              onChange={event => setTransport(event.target.value as Model['transport'])}
+            >
               <option value="acp">CLI via Agent Client Protocol</option>
               <option value="openai">API compatível com Chat Completions</option>
             </select>
           </Field>
-          {transport === "acp" ? (
+          {transport === 'acp' ? (
             <>
               <Field label="Adaptador">
                 <select
-                  value={runtime || "custom"}
-                  onChange={(event) => setRuntime(event.target.value === "custom" ? "" : event.target.value)}
+                  value={runtime || 'custom'}
+                  onChange={event =>
+                    setRuntime(event.target.value === 'custom' ? '' : event.target.value)
+                  }
                 >
                   <option value="custom">Comando personalizado</option>
-                  {presets.map((preset) => (
+                  {presets.map(preset => (
                     <option key={preset.id} value={preset.id}>
                       {preset.name}
                     </option>
@@ -218,7 +240,9 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                 <Field
                   label="Execução"
                   hint={`Faça login uma vez com "${selected.login_hint}". O ambiente do agente é filtrado${
-                    selected.pass_env.length ? `; variáveis repassadas: ${selected.pass_env.join(", ")}` : ""
+                    selected.pass_env.length
+                      ? `; variáveis repassadas: ${selected.pass_env.join(', ')}`
+                      : ''
                   }.`}
                 >
                   <input className="mono" readOnly value={JSON.stringify(selected.command)} />
@@ -233,7 +257,7 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                     name="command"
                     required
                     value={launch}
-                    onChange={(event) => setLaunch(event.target.value)}
+                    onChange={event => setLaunch(event.target.value)}
                     placeholder='["/caminho/do/agente-acp"]'
                   />
                 </Field>
@@ -243,12 +267,12 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                 hint={
                   selected?.pi
                     ? `Deixe vazio para usar ${selected.pi.default_model}. A chave vem da variável ${selected.pi.api_key_env}.`
-                    : "Deixe vazio para usar o padrão da CLI. A troca de modelo exige suporte do agente."
+                    : 'Deixe vazio para usar o padrão da CLI. A troca de modelo exige suporte do agente.'
                 }
               >
                 <input name="model" defaultValue={agent.model.name} list="runtime-models" />
                 <datalist id="runtime-models">
-                  {models.map((model) => (
+                  {models.map(model => (
                     <option key={model.id} value={model.id}>
                       {model.name}
                     </option>
@@ -259,13 +283,17 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                     disabled={discovering}
                     onClick={() => {
                       setDiscovering(true);
-                      api<{ id: string; name: string; current: boolean }[]>(`runtimes/${runtime}/models`)
+                      api<{ id: string; name: string; current: boolean }[]>(
+                        `runtimes/${runtime}/models`
+                      )
                         .then(setModels)
-                        .catch((error) => toast(error instanceof Error ? error.message : "Falha ao listar modelos"))
+                        .catch(error =>
+                          toast(error instanceof Error ? error.message : 'Falha ao listar modelos')
+                        )
                         .finally(() => setDiscovering(false));
                     }}
                   >
-                    {discovering ? "Consultando..." : "Listar modelos do agente"}
+                    {discovering ? 'Consultando...' : 'Listar modelos do agente'}
                   </Button>
                 )}
               </Field>
@@ -303,7 +331,7 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                     step="0.000001"
                     min="0.000001"
                     required
-                    defaultValue={agent.model.input_micros_per_million / 1_000_000 || ""}
+                    defaultValue={agent.model.input_micros_per_million / 1_000_000 || ''}
                   />
                 </Field>
                 <Field label="Output · USD por milhão">
@@ -313,7 +341,7 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                     step="0.000001"
                     min="0.000001"
                     required
-                    defaultValue={agent.model.output_micros_per_million / 1_000_000 || ""}
+                    defaultValue={agent.model.output_micros_per_million / 1_000_000 || ''}
                   />
                 </Field>
               </div>
@@ -321,28 +349,60 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
           )}
           {!predefined && (
             <>
-              <Field label="Instruções" hint="Orientam o comportamento do agente. Não são uma barreira de segurança.">
-                <textarea name="instructions" rows={4} defaultValue={agent.instructions ?? ""} />
+              <Field
+                label="Instruções"
+                hint="Orientam o comportamento do agente. Não são uma barreira de segurança."
+              >
+                <textarea name="instructions" rows={4} defaultValue={agent.instructions ?? ''} />
               </Field>
-              <Field label="Skills" hint="extensão/skill separadas por vírgula. Vazio usa todas as habilitadas.">
-                <input className="mono" name="skills" defaultValue={agent.skills?.join(", ") ?? ""} />
+              <Field
+                label="Skills"
+                hint="extensão/skill separadas por vírgula. Vazio usa todas as habilitadas."
+              >
+                <input
+                  className="mono"
+                  name="skills"
+                  defaultValue={agent.skills?.join(', ') ?? ''}
+                />
               </Field>
               <Field
                 label="Servidores MCP"
                 hint="extensão-servidor separados por vírgula. Vazio usa todos os habilitados."
               >
-                <input className="mono" name="mcp_servers" defaultValue={agent.mcp_servers?.join(", ") ?? ""} />
+                <input
+                  className="mono"
+                  name="mcp_servers"
+                  defaultValue={agent.mcp_servers?.join(', ') ?? ''}
+                />
               </Field>
-              <Field label="Conexões" hint="Contas liberadas para este agente, separadas por vírgula.">
-                <input className="mono" name="connections" defaultValue={agent.connections?.join(", ") ?? ""} />
+              <Field
+                label="Conexões"
+                hint="Contas liberadas para este agente, separadas por vírgula."
+              >
+                <input
+                  className="mono"
+                  name="connections"
+                  defaultValue={agent.connections?.join(', ') ?? ''}
+                />
               </Field>
               <Field label="Máximo de tentativas" hint="Nunca ultrapassa o limite do projeto.">
-                <input name="max_attempts" type="number" min="1" defaultValue={agent.limits?.max_attempts ?? ""} />
+                <input
+                  name="max_attempts"
+                  type="number"
+                  min="1"
+                  defaultValue={agent.limits?.max_attempts ?? ''}
+                />
               </Field>
             </>
           )}
           <Field label="Máximo de tokens de saída">
-            <input name="max_output" type="number" min="1" required defaultValue={agent.model.max_output_tokens} />
+            <input
+              name="max_output"
+              type="number"
+              min="1"
+              required
+              defaultValue={agent.model.max_output_tokens}
+            />
           </Field>
           {!predefined && (
             <Button tone="danger quiet" icon={Trash2} onClick={() => setConfirmDelete(true)}>
@@ -360,11 +420,11 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
           tone="danger"
           onConfirm={async () => {
             try {
-              await api(`agents/${agent.id}`, "DELETE");
-              toast("Agente excluído", "success");
+              await api(`agents/${agent.id}`, 'DELETE');
+              toast('Agente excluído', 'success');
               close();
             } catch (err) {
-              toast(err instanceof Error ? err.message : String(err), "error");
+              toast(err instanceof Error ? err.message : String(err), 'error');
             }
           }}
           onClose={() => setConfirmDelete(false)}

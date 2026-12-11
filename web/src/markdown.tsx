@@ -141,7 +141,7 @@ function renderInline(text: string): ReactNode[] {
       nodes.push(
         <code key={key++} className="md-inline-code">
           {token.slice(1, -1)}
-        </code>,
+        </code>
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
@@ -153,7 +153,7 @@ function renderInline(text: string): ReactNode[] {
         nodes.push(
           <a key={key++} href={linkMatch[2]} target="_blank" rel="noreferrer noopener">
             {linkMatch[1]}
-          </a>,
+          </a>
         );
       } else {
         nodes.push(token);
@@ -187,7 +187,12 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
     <div className="md-code-block">
       <div className="md-code-head">
         <span>{lang || 'código'}</span>
-        <button type="button" className="md-copy" onClick={() => void handleCopy()} aria-label="Copiar código">
+        <button
+          type="button"
+          className="md-copy"
+          onClick={() => void handleCopy()}
+          aria-label="Copiar código"
+        >
           {copied ? <Check size={13} /> : <Copy size={13} />}
           {copied ? 'Copiado' : 'Copiar'}
         </button>

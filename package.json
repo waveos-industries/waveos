@@ -3,11 +3,22 @@
   "private": true,
   "packageManager": "bun@1.4.5",
   "devDependencies": {
-    "husky": "9.1.7"
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "husky": "9.1.7",
+    "knip": "6.55.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "react-doctor": "0.9.23"
   },
   "scripts": {
     "dev": "cargo run -p wave-cli -- ui --port 4321",
     "build:web": "bun run --cwd web build",
-    "typecheck": "bun run --cwd web typecheck"
+    "typecheck": "bun run --cwd web typecheck",
+    "format": "oxfmt web scripts",
+    "format:check": "oxfmt --check web scripts",
+    "lint": "oxlint --deny-warnings web scripts",
+    "knip": "knip",
+    "doctor": "react-doctor web --yes --no-telemetry --no-supply-chain"
   }
 }

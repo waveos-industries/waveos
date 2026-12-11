@@ -1,0 +1,16 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": [".agents/**", ".claude/**", ".audits/**", ".artifacts/**", "crates/**"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.ts", "scripts/tests/*.test.ts"],
+      "project": ["scripts/**/*.ts"],
+      "ignoreDependencies": ["husky"]
+    },
+    "web": {
+      "entry": ["src/main.tsx", "tests/*.test.ts"],
+      "project": ["src/**/*.{ts,tsx}", "tests/**/*.ts"],
+      "ignoreDependencies": ["babel-plugin-react-compiler"]
+    }
+  }
+}
