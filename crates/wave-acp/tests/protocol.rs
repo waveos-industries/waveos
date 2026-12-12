@@ -888,3 +888,27 @@ for line in sys.stdin:
         }
     }
 }
+
+#[tokio::test]
+async fn missing_agent_program_is_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = vec!["waveos-missing-program".to_owned()];
+    let error = wave_acp::discover_models(Request {
+        command: &command,
+        cwd: dir.path(),
+        prompt: "",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        prefer_read_only: false,
+        steer: None,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("waveos-missing-program"), "{error}");
+    assert!(error.contains("PATH"), "{error}");
+}
