@@ -1,4 +1,11 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import {
   Bot,
   Check,
@@ -38,6 +45,7 @@ import {
   toast,
 } from '../components/components';
 import { Markdown } from '../components/markdown';
+import { conversationEvents, conversationPrompts, followConversation } from '../utils/conversation';
 import { Runs } from './runs';
 import { activeStates, columns, filtered, shortTime, stateNames, usd } from '../utils/model';
 import type { Detail, Event, Evidence, Priority, Snapshot, Task } from '../types';
@@ -510,6 +518,55 @@ function ToolCallCard({ payload }: { payload: unknown }) {
   );
 }
 
+function ConversationTimeline({ children, sent }: { children: ReactNode; sent: number }) {
+  const timeline = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const following = useRef(followConversation(false, { kind: 'open' }));
+  const lastSent = useRef(sent);
+
+  useLayoutEffect(() => {
+    const element = timeline.current;
+    if (!element) return;
+    following.current = followConversation(following.current, {
+      kind: lastSent.current === sent ? 'update' : 'send',
+    });
+    lastSent.current = sent;
+    if (following.current) element.scrollTop = element.scrollHeight;
+  });
+
+  useLayoutEffect(() => {
+    const element = timeline.current;
+    const inner = content.current;
+    if (!element || !inner) return;
+    const observer = new ResizeObserver(() => {
+      if (following.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(inner);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      className="timeline"
+      ref={timeline}
+      onScroll={event => {
+        const element = event.currentTarget;
+        following.current = followConversation(following.current, {
+          kind: 'scroll',
+          scrollTop: element.scrollTop,
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+        });
+      }}
+    >
+      <div className="timeline-inner" ref={content}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function SessionDetail({
   id,
   data,
@@ -532,6 +589,7 @@ export function SessionDetail({
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(0);
   const [rewindSeq, setRewindSeq] = useState<number | null>(null);
   const now = useNow();
 
@@ -556,7 +614,7 @@ export function SessionDetail({
     };
   }, [id, data]);
 
-  if (!detail) return error ? <ErrorBox message={error} /> : <Loading />;
+  if (!detail || detail.task.id !== id) return error ? <ErrorBox message={error} /> : <Loading />;
   const task = data.tasks.find(item => item.id === id) ?? detail.task;
   const events = transformTimelineEvents(detail.events);
   const contextUsage = [...detail.events].reverse().find(event => event.kind === 'context_usage')
@@ -638,6 +696,7 @@ export function SessionDetail({
   async function sendMessage(mode: 'steer' | 'queue' = 'steer') {
     const text = draft.trim();
     if (!text || sending) return;
+    setSent(value => value + 1);
     const running = activeStates.includes(task.state);
     setSending(true);
     setActionError(null);
@@ -745,124 +804,120 @@ export function SessionDetail({
         <ErrorBox message={actionError || error} />
 
         {tab === 'conversation' && (
-          <div className="timeline">
-            <div className="timeline-inner">
-              <Turn who="Você" tone="user">
-                <Markdown content={task.prompt} />
+          <ConversationTimeline key={id} sent={sent}>
+            {conversationPrompts(task.prompt, detail.events).map((prompt, index) => (
+              <Turn who="Você" tone="user" key={index}>
+                <Markdown content={prompt} />
               </Turn>
+            ))}
 
-              {events
-                .filter(event =>
-                  ['user_message', 'agent_summary', 'agent_chunk', 'tool_activity'].includes(
-                    event.kind
-                  )
+            {conversationEvents(events)
+              .filter(event =>
+                ['user_message', 'agent_summary', 'agent_chunk', 'tool_activity'].includes(
+                  event.kind
                 )
-                .map(event =>
-                  event.kind === 'user_message' ? (
-                    <Turn who="Você" tone="user" at={event.created_at} key={event.seq}>
+              )
+              .map(event =>
+                event.kind === 'user_message' ? (
+                  <Turn who="Você" tone="user" at={event.created_at} key={event.seq}>
+                    <Markdown
+                      content={
+                        typeof event.payload === 'string'
+                          ? event.payload
+                          : JSON.stringify(event.payload)
+                      }
+                    />
+                    {canRewind && (
+                      <div className="inline-actions">
+                        {rewindSeq === event.seq ? (
+                          <>
+                            <Button
+                              tone="danger"
+                              disabled={busy}
+                              onClick={() => void rewindTo(event.seq)}
+                            >
+                              Confirmar (não restaura arquivos)
+                            </Button>
+                            <Button tone="quiet" onClick={() => setRewindSeq(null)}>
+                              Cancelar
+                            </Button>
+                          </>
+                        ) : (
+                          <Button icon={Undo2} tone="quiet" onClick={() => setRewindSeq(event.seq)}>
+                            Voltar até aqui
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </Turn>
+                ) : event.kind === 'tool_activity' ? (
+                  <Turn tone="tool" at={event.created_at} key={event.seq}>
+                    <ToolCallCard payload={event.payload} />
+                  </Turn>
+                ) : (
+                  <Turn who="Agente" tone="agent" at={event.created_at} key={event.seq}>
+                    <div className="message-content">
                       <Markdown
                         content={
                           typeof event.payload === 'string'
                             ? event.payload
-                            : JSON.stringify(event.payload)
+                            : `\`\`\`json\n${JSON.stringify(event.payload, null, 2)}\n\`\`\``
                         }
                       />
-                      {canRewind && (
-                        <div className="inline-actions">
-                          {rewindSeq === event.seq ? (
-                            <>
-                              <Button
-                                tone="danger"
-                                disabled={busy}
-                                onClick={() => void rewindTo(event.seq)}
-                              >
-                                Confirmar (não restaura arquivos)
-                              </Button>
-                              <Button tone="quiet" onClick={() => setRewindSeq(null)}>
-                                Cancelar
-                              </Button>
-                            </>
-                          ) : (
-                            <Button
-                              icon={Undo2}
-                              tone="quiet"
-                              onClick={() => setRewindSeq(event.seq)}
-                            >
-                              Voltar até aqui
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                    </Turn>
-                  ) : event.kind === 'tool_activity' ? (
-                    <Turn tone="tool" at={event.created_at} key={event.seq}>
-                      <ToolCallCard payload={event.payload} />
-                    </Turn>
-                  ) : (
-                    <Turn who="Agente" tone="agent" at={event.created_at} key={event.seq}>
-                      <div className="message-content">
-                        <Markdown
-                          content={
-                            typeof event.payload === 'string'
-                              ? event.payload
-                              : `\`\`\`json\n${JSON.stringify(event.payload, null, 2)}\n\`\`\``
-                          }
-                        />
-                      </div>
-                    </Turn>
-                  )
-                )}
+                    </div>
+                  </Turn>
+                )
+              )}
 
-              {task.reason && (
-                <div className={`attention-panel ${task.state === 'NeedsYou' ? '' : 'neutral'}`}>
-                  <ShieldCheck size={19} />
-                  <div>
-                    <strong>
-                      {task.state === 'NeedsYou'
-                        ? 'Uma decisão precisa de você'
-                        : stateNames[task.state]}
-                    </strong>
-                    <p>{task.reason}</p>
-                    {task.permission_pending && (
-                      <code className="break">{task.permission_pending}</code>
-                    )}
-                    {task.state === 'NeedsYou' && (
-                      <Button icon={ShieldCheck} tone="attention" onClick={() => setApprove(true)}>
-                        Revisar e aprovar
-                      </Button>
-                    )}
-                  </div>
+            {task.reason && (
+              <div className={`attention-panel ${task.state === 'NeedsYou' ? '' : 'neutral'}`}>
+                <ShieldCheck size={19} />
+                <div>
+                  <strong>
+                    {task.state === 'NeedsYou'
+                      ? 'Uma decisão precisa de você'
+                      : stateNames[task.state]}
+                  </strong>
+                  <p>{task.reason}</p>
+                  {task.permission_pending && (
+                    <code className="break">{task.permission_pending}</code>
+                  )}
+                  {task.state === 'NeedsYou' && (
+                    <Button icon={ShieldCheck} tone="attention" onClick={() => setApprove(true)}>
+                      Revisar e aprovar
+                    </Button>
+                  )}
                 </div>
-              )}
+              </div>
+            )}
 
-              {activeStates.includes(task.state) && (
-                <div className="working-indicator">
-                  <i />
-                  {stateNames[task.state]}
-                  <span>O trabalho continua mesmo se você trocar de aba.</span>
+            {activeStates.includes(task.state) && (
+              <div className="working-indicator">
+                <i />
+                {stateNames[task.state]}
+                <span>O trabalho continua mesmo se você trocar de aba.</span>
+              </div>
+            )}
+
+            {task.state === 'Done' && (
+              <div className="success-panel">
+                <Check size={18} />
+                <div>
+                  <strong>Trabalho verificado</strong>
+                  <p>Confira as alterações e as evidências antes de integrar.</p>
                 </div>
-              )}
+                <Button icon={GitBranch} onClick={() => openFiles(task)}>
+                  Ver alterações
+                </Button>
+              </div>
+            )}
 
-              {task.state === 'Done' && (
-                <div className="success-panel">
-                  <Check size={18} />
-                  <div>
-                    <strong>Trabalho verificado</strong>
-                    <p>Confira as alterações e as evidências antes de integrar.</p>
-                  </div>
-                  <Button icon={GitBranch} onClick={() => openFiles(task)}>
-                    Ver alterações
-                  </Button>
-                </div>
-              )}
-
-              {task.state === 'Planned' && (
-                <Empty compact icon={Play} title="Pronta para começar">
-                  A execução usará o contexto selecionado e o orçamento desta tarefa.
-                </Empty>
-              )}
-            </div>
-          </div>
+            {task.state === 'Planned' && (
+              <Empty compact icon={Play} title="Pronta para começar">
+                A execução usará o contexto selecionado e o orçamento desta tarefa.
+              </Empty>
+            )}
+          </ConversationTimeline>
         )}
 
         {tab === 'evidence' && (
