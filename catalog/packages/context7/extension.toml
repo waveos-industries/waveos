@@ -1,0 +1,18 @@
+name = "context7"
+version = "3.2.3"
+description = "Fetch current, version-specific library documentation and code examples."
+
+[[inputs]]
+id = "context7_api_key"
+label = "Context7 API key (optional)"
+type = "secret"
+required = false
+default_env = "CONTEXT7_API_KEY"
+
+[[mcp_servers]]
+name = "context7"
+transport = "stdio"
+command = ["npx", "-y", "@upstash/context7-mcp@3.2.3"]
+
+[mcp_servers.env]
+CONTEXT7_API_KEY = "{input:context7_api_key}"

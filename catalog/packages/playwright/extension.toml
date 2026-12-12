@@ -1,0 +1,8 @@
+name = "playwright"
+version = "0.0.78"
+description = "Automate browser workflows with Microsoft's Playwright MCP server in headless mode."
+
+[[mcp_servers]]
+name = "playwright"
+transport = "stdio"
+command = ["npx", "-y", "@playwright/mcp@0.0.78", "--headless"]

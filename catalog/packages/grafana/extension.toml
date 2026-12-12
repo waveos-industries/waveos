@@ -1,0 +1,25 @@
+name = "grafana"
+version = "1.0.0"
+description = "Inspect Grafana dashboards, metrics, logs, traces, and alerts with write tools disabled."
+
+[[inputs]]
+id = "grafana_url"
+label = "Grafana URL"
+type = "string"
+required = true
+
+[[inputs]]
+id = "grafana_service_account_token"
+label = "Grafana service account token"
+type = "secret"
+required = true
+default_env = "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+
+[[mcp_servers]]
+name = "grafana"
+transport = "stdio"
+command = ["uvx", "--from", "mcp-grafana==1.0.0", "mcp-grafana", "--disable-write"]
+
+[mcp_servers.env]
+GRAFANA_URL = "{input:grafana_url}"
+GRAFANA_SERVICE_ACCOUNT_TOKEN = "{input:grafana_service_account_token}"

@@ -1,0 +1,12 @@
+name = "posthog"
+version = "1.0.0"
+description = "Analyze product data, feature flags, and observability signals through PostHog's hosted MCP server."
+
+[[mcp_servers]]
+name = "posthog"
+transport = "http"
+url = "https://mcp.posthog.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

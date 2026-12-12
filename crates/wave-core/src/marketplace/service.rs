@@ -59,20 +59,39 @@ fn entry_from_row(row: &SqliteRow) -> Result<CatalogEntry> {
 impl Store {
     pub async fn ensure_local_catalog(&self, root: &Path) -> Result<()> {
         let catalog_dir = root.join("catalog");
-        if !catalog_dir.join("v3/extensions.json").is_file() {
-            return Ok(());
-        }
-        let location = catalog_dir.to_string_lossy().into_owned();
-        if self
-            .marketplace_source(DEFAULT_LOCAL_CATALOG)
-            .await
-            .is_err()
-        {
-            self.add_marketplace_source(DEFAULT_LOCAL_CATALOG, SourceKind::Feed, &location, true)
+        if catalog_dir.join("v3/extensions.json").is_file() {
+            let location = catalog_dir.to_string_lossy().into_owned();
+            if self
+                .marketplace_source(DEFAULT_LOCAL_CATALOG)
+                .await
+                .is_err()
+            {
+                self.add_marketplace_source(
+                    DEFAULT_LOCAL_CATALOG,
+                    SourceKind::Feed,
+                    &location,
+                    true,
+                )
+                .await?;
+            }
+            self.refresh_marketplace_source(DEFAULT_LOCAL_CATALOG)
                 .await?;
         }
-        self.refresh_marketplace_source(DEFAULT_LOCAL_CATALOG)
-            .await?;
+        let presets_file = catalog_dir.join("v3/marketplaces.json");
+        if presets_file.is_file() {
+            let bytes = std::fs::read(&presets_file)?;
+            for preset in source::parse_presets(&bytes)? {
+                if self.marketplace_source(&preset.name).await.is_err() {
+                    self.add_marketplace_source(
+                        &preset.name,
+                        SourceKind::Preset,
+                        &preset.source,
+                        preset.enabled_by_default,
+                    )
+                    .await?;
+                }
+            }
+        }
         Ok(())
     }
 

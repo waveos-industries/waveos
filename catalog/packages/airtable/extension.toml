@@ -1,0 +1,12 @@
+name = "airtable"
+version = "1.0.0"
+description = "Search and manage Airtable bases through Airtable's hosted MCP server."
+
+[[mcp_servers]]
+name = "airtable"
+transport = "http"
+url = "https://mcp.airtable.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

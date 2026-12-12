@@ -583,6 +583,7 @@ fn routes(app: Shared) -> Router {
         )
         .route("/api/marketplace", get(marketplace::browse))
         .route("/api/marketplace/sections", get(marketplace::sections))
+        .route("/api/marketplace/icons/{file}", get(marketplace::icon))
         .route(
             "/api/marketplace/entries/{source}/{entry_id}",
             get(marketplace::entry),
