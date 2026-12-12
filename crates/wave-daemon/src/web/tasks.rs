@@ -188,6 +188,29 @@ pub(super) async fn runs(
 }
 
 #[derive(Deserialize)]
+pub(super) struct ActivityQuery {
+    since: String,
+}
+
+pub(super) async fn activity(
+    State(app): State<Shared>,
+    Query(query): Query<ActivityQuery>,
+) -> ApiResult<Json<Value>> {
+    let mut value = json!({"tasks": app.store.activity(&query.since).await?});
+    app.redactor().await?.redact_json(&mut value);
+    Ok(Json(value))
+}
+
+pub(super) async fn spend(
+    State(app): State<Shared>,
+    Query(query): Query<ActivityQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"days": app.store.daily_spend(&query.since).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
 pub(super) struct PageQuery {
     after: Option<u64>,
     limit: Option<u32>,
@@ -209,8 +232,7 @@ pub(super) async fn turns(
 pub(super) async fn spawn(app: &Shared, id: &str) -> Result<()> {
     anyhow::ensure!(!app.is_stopping(), "O WaveOS está encerrando");
     anyhow::ensure!(
-        !app.terminal_active
-            .load(std::sync::atomic::Ordering::Acquire),
+        !app.terminal_busy(),
         super::conflict(
             "Um comando manual está em execução; aguarde ou interrompa antes de iniciar um agente"
         )

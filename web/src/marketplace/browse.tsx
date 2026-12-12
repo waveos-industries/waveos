@@ -70,6 +70,20 @@ export function MarketplaceBrowse({
   return (
     <>
       <div className="marketplace-toolbar">
+        <div className="marketplace-chips" role="tablist" aria-label="Categorias do marketplace">
+          {CATEGORIES.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={category === item.id}
+              className={category === item.id ? 'marketplace-chip active' : 'marketplace-chip'}
+              onClick={() => onCategoryChange(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
         <div className="catalog-search">
           <Search size={15} />
           <input
@@ -94,21 +108,6 @@ export function MarketplaceBrowse({
             ))}
           </select>
         )}
-      </div>
-
-      <div className="marketplace-chips" role="tablist" aria-label="Categorias do marketplace">
-        {CATEGORIES.map(item => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={category === item.id}
-            className={category === item.id ? 'marketplace-chip active' : 'marketplace-chip'}
-            onClick={() => onCategoryChange(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
       </div>
 
       {showingFiltered && page ? (

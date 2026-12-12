@@ -45,36 +45,32 @@ export function EntryCard({
   return (
     <article className="catalog-card">
       <button type="button" className="catalog-card-main" onClick={onSelect}>
-        <MarketplaceLogo name={entry.name} iconUrl={iconUrl} tier={entry.tier} />
-        <div className="catalog-body">
-          <div className="catalog-title">
-            <strong>{entry.name}</strong>
-            {entry.tier === 'official' && (
-              <span className="catalog-badge catalog-badge-official" title={tierLabel(entry.tier)}>
-                <ShieldCheck size={11} />
-                {tierLabel(entry.tier)}
-              </span>
-            )}
-            <span className="catalog-category">{categoryLabel(entry.category)}</span>
-          </div>
-          <p>{entry.description || 'Sem descrição.'}</p>
-          <div className="catalog-meta">
-            <span className="mono">{entry.source}</span>
-            {entry.version && <span className="mono">v{entry.version}</span>}
-          </div>
-        </div>
+        <span className="catalog-title">
+          <MarketplaceLogo name={entry.name} iconUrl={iconUrl} tier={entry.tier} />
+          <strong title={entry.name}>{entry.name}</strong>
+        </span>
+        <span className="catalog-description">{entry.description || 'Sem descrição.'}</span>
+        <span className="catalog-meta">
+          <span>{categoryLabel(entry.category)}</span>
+          <span className="mono">{entry.source}</span>
+          {entry.version && <span className="mono">v{entry.version}</span>}
+        </span>
       </button>
-      <div className="catalog-card-cta">
+      <footer className="catalog-card-cta">
+        <span className={`catalog-tier catalog-tier-${entry.tier}`}>
+          {entry.tier === 'official' && <ShieldCheck size={12} />}
+          {tierLabel(entry.tier)}
+        </span>
         {installed ? (
           <Button icon={needsSetup ? ExternalLink : Check} onClick={onSelect}>
             {needsSetup ? 'Configurar' : 'Instalada'}
           </Button>
         ) : (
-          <Button icon={Download} onClick={onInstall}>
+          <Button icon={Download} tone="accent" onClick={onInstall}>
             Instalar
           </Button>
         )}
-      </div>
+      </footer>
     </article>
   );
 }

@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  ArrowUpRight,
   Bot,
   Check,
   ChevronDown,
+  ChevronRight,
   Code2,
   FileCheck2,
   GitBranch,
@@ -35,13 +35,13 @@ import {
   Loading,
   PriorityBadge,
   StateBadge,
-  TaskRow,
   toast,
 } from './components';
 import { Markdown } from './markdown';
 import { Runs } from './runs';
-import { activeStates, columns, filtered, stateNames, usd } from './model';
+import { activeStates, columns, filtered, shortTime, stateNames, usd } from './model';
 import type { Detail, Event, Evidence, Priority, Snapshot, Task } from './types';
+import { Wave, taskWave, useActivity, useNow, type ActivityEvent } from './wave';
 
 const priorityWeight: Record<Priority, number> = {
   urgent: 4,
@@ -110,6 +110,10 @@ export function Sessions({
     'all' | 'attention' | 'active' | 'blocked' | 'done' | 'parked'
   >('all');
 
+  const [since] = useState(() => new Date(Date.now() - 7 * 86_400_000).toISOString());
+  const activity = useActivity(since);
+  const now = useNow();
+
   const doneIds = new Set(data.tasks.filter(t => t.state === 'Done').map(t => t.id));
   const pendingDeps = (task: Task) => task.dependencies.filter(dep => !doneIds.has(dep)).length;
 
@@ -172,6 +176,9 @@ export function Sessions({
   return (
     <section className="sessions-page">
       <div className="listing-toolbar">
+        <div className="page-title">
+          <h1>{list ? 'Tarefas' : 'Sessões'}</h1>
+        </div>
         <div className="view-toggle">
           <button
             className={!isList ? 'selected' : ''}
@@ -194,6 +201,7 @@ export function Sessions({
           />
           <kbd>⌘ K</kbd>
         </label>
+        <span className="spacer" />
         <label className="compact-check">
           <input
             type="checkbox"
@@ -216,7 +224,14 @@ export function Sessions({
       </div>
 
       {isList ? (
-        <div className="page-content">
+        <div
+          className="task-list"
+          style={
+            {
+              '--id-width': `${Math.max(6, ...tasks.map(task => task.id.length))}ch`,
+            } as CSSProperties
+          }
+        >
           <div className="task-filter-bar" role="tablist" aria-label="Filtrar por estado">
             {(
               [
@@ -250,29 +265,24 @@ export function Sessions({
             ))}
           </div>
           {listGroups.length ? (
-            <div className="task-groups">
+            <div>
               {listGroups.map(group => (
-                <section className="panel task-group" key={group.id}>
-                  <div className="section-title">
-                    <h2>
-                      <span className={`group-dot ${group.tone}`} />
-                      {group.title}
-                    </h2>
+                <section className="task-group" key={group.id}>
+                  <header className="group-head">
+                    <span className={`group-dot ${group.tone}`} />
+                    <h2>{group.title}</h2>
                     <span>{group.items.length}</span>
-                  </div>
-                  {group.items.map(task => {
-                    const waiting = pendingDeps(task);
-                    return (
-                      <div className="task-list-item" key={task.id}>
-                        <TaskRow task={task} onOpen={() => open(task)} />
-                        {waiting > 0 && task.state === 'Planned' && (
-                          <span className="dep-pill">
-                            Aguardando {waiting} {waiting === 1 ? 'tarefa' : 'tarefas'}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
+                  </header>
+                  {group.items.map(task => (
+                    <TaskLine
+                      key={task.id}
+                      task={task}
+                      waiting={task.state === 'Planned' ? pendingDeps(task) : 0}
+                      events={activity[task.id] ?? []}
+                      now={now}
+                      onOpen={() => open(task)}
+                    />
+                  ))}
                 </section>
               ))}
             </div>
@@ -301,7 +311,6 @@ export function Sessions({
               return (
                 <section className={`board-column ${column.color}`} key={column.id}>
                   <header>
-                    <span className="column-mark" />
                     <h2>{column.title}</h2>
                     <span className="count">{items.length}</span>
                     {column.id === 'planned' && (
@@ -316,36 +325,21 @@ export function Sessions({
                         <div className="card-eyebrow">
                           <span className="card-context">
                             <GitBranch size={11} />
-                            {task.mode === 'worktree' ? 'Worktree' : 'Branch local'}
+                            {task.mode === 'worktree' ? `Worktree ${task.id}` : 'Branch local'}
                           </span>
                           <span className="spacer" />
-                          {task.state === 'NeedsYou' ? (
-                            <span className="card-pill attn">
-                              <i />
-                              Revisão
-                            </span>
-                          ) : (
-                            <>
-                              <PriorityBadge priority={task.priority} />
-                              <ArrowUpRight size={13} />
-                            </>
-                          )}
+                          <PriorityBadge priority={task.priority} />
                         </div>
-                        <h3>{task.title}</h3>
+                        <h3 title={task.title}>{task.title}</h3>
                         <p>{task.reason || task.prompt}</p>
+                        <Wave
+                          values={taskWave(activity[task.id] ?? [], task.state, 20, now)}
+                          state={task.state}
+                        />
                         <div className="card-footer">
                           <span className="card-agent">
-                            <span className="avatar">
-                              <Bot size={12} />
-                            </span>
-                            {task.agent
-                              ? (data.agents.find(agent => agent.id === task.agent)?.name ??
-                                task.agent)
-                              : task.tier === 'fast'
-                                ? 'Fast tier'
-                                : task.tier === 'deep'
-                                  ? 'Deep tier'
-                                  : 'Automático'}
+                            <Bot size={13} />
+                            {agentName(data, task)}
                           </span>
                           <span>{task.attempts ? `${task.attempts} tent.` : 'Aguardando'}</span>
                         </div>
@@ -375,6 +369,69 @@ export function Sessions({
         </div>
       )}
     </section>
+  );
+}
+
+function agentName(data: Snapshot, task: Task) {
+  if (task.agent) return data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent;
+  return task.tier === 'fast' ? 'Fast tier' : task.tier === 'deep' ? 'Deep tier' : 'Automático';
+}
+
+function TaskLine({
+  task,
+  waiting,
+  events,
+  now,
+  onOpen,
+}: {
+  task: Task;
+  waiting: number;
+  events: ActivityEvent[];
+  now: number;
+  onOpen: () => void;
+}) {
+  return (
+    <button className="task-line" onClick={onOpen}>
+      <span className="mono muted task-line-id">{task.id}</span>
+      <span className="task-line-title">
+        <strong title={task.title}>{task.title}</strong>
+        <PriorityBadge priority={task.priority} />
+        {waiting > 0 && (
+          <span className="dep-pill">
+            Aguardando {waiting} {waiting === 1 ? 'tarefa' : 'tarefas'}
+          </span>
+        )}
+      </span>
+      <Wave values={taskWave(events, task.state, 30, now)} state={task.state} />
+      <span>
+        <StateBadge task={task} />
+      </span>
+      <span className="mono muted">{usd(task.spent_micros)}</span>
+      <ChevronRight size={14} className="muted" />
+    </button>
+  );
+}
+
+function Turn({
+  who,
+  at,
+  tone,
+  children,
+}: {
+  who?: string;
+  at?: string;
+  tone: string;
+  children: ReactNode;
+}) {
+  return (
+    <article className="turn">
+      <time className="mono">{at ? shortTime(at) : ''}</time>
+      <span className={`turn-node ${tone}`} />
+      <div className="turn-body">
+        {who && <strong>{who}</strong>}
+        {children}
+      </div>
+    </article>
   );
 }
 
@@ -433,7 +490,7 @@ function extractToolSummary(payload: unknown): { title: string; subtitle?: strin
   return { title: 'Ferramenta', body: String(payload ?? '') };
 }
 
-function ToolCallCard({ payload, createdAt }: { payload: unknown; createdAt: string }) {
+function ToolCallCard({ payload }: { payload: unknown }) {
   const { title, subtitle, body } = extractToolSummary(payload);
   return (
     <details className="tool-call-card">
@@ -444,7 +501,6 @@ function ToolCallCard({ payload, createdAt }: { payload: unknown; createdAt: str
         <strong>{title}</strong>
         {subtitle && <span className="tool-call-sub">{subtitle}</span>}
         <span className="spacer" />
-        <time>{createdAt}</time>
         <ChevronDown size={14} className="tool-call-chevron" />
       </summary>
       <div className="tool-call-body">
@@ -477,6 +533,7 @@ export function SessionDetail({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [rewindSeq, setRewindSeq] = useState<number | null>(null);
+  const now = useNow();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -608,11 +665,9 @@ export function SessionDetail({
     <div className="session-detail">
       <section className="conversation">
         <div className="session-heading">
-          <div>
-            <span className="eyebrow">{id}</span>
-            <h1>{task.title}</h1>
-            <StateBadge task={task} />
-          </div>
+          <span className="mono muted">{id}</span>
+          <h1 title={task.title}>{task.title}</h1>
+          <StateBadge task={task} />
           <div className="head-actions">
             {(task.state === 'Planned' || task.state === 'NeedsYou') && (
               <Button icon={Pencil} title="Editar tarefa" onClick={() => edit(task)} />
@@ -659,6 +714,18 @@ export function SessionDetail({
           </div>
         </div>
 
+        <div className="session-wave">
+          <Wave
+            values={taskWave(
+              detail.events.map(event => ({ at: event.created_at, kind: event.kind })),
+              task.state,
+              60,
+              now
+            )}
+            state={task.state}
+          />
+        </div>
+
         <div className="inner-tabs">
           {(
             [
@@ -680,11 +747,9 @@ export function SessionDetail({
         {tab === 'conversation' && (
           <div className="timeline">
             <div className="timeline-inner">
-              <article className="message message-user">
-                <div className="user-bubble">
-                  <Markdown content={task.prompt} />
-                </div>
-              </article>
+              <Turn who="Você" tone="user">
+                <Markdown content={task.prompt} />
+              </Turn>
 
               {events
                 .filter(event =>
@@ -694,62 +759,47 @@ export function SessionDetail({
                 )
                 .map(event =>
                   event.kind === 'user_message' ? (
-                    <article className="message message-user" key={event.seq}>
-                      <div className="user-bubble">
-                        <Markdown
-                          content={
-                            typeof event.payload === 'string'
-                              ? event.payload
-                              : JSON.stringify(event.payload)
-                          }
-                        />
-                        {canRewind && (
-                          <div className="inline-actions">
-                            {rewindSeq === event.seq ? (
-                              <>
-                                <Button
-                                  tone="danger"
-                                  disabled={busy}
-                                  onClick={() => void rewindTo(event.seq)}
-                                >
-                                  Confirmar (não restaura arquivos)
-                                </Button>
-                                <Button tone="quiet" onClick={() => setRewindSeq(null)}>
-                                  Cancelar
-                                </Button>
-                              </>
-                            ) : (
+                    <Turn who="Você" tone="user" at={event.created_at} key={event.seq}>
+                      <Markdown
+                        content={
+                          typeof event.payload === 'string'
+                            ? event.payload
+                            : JSON.stringify(event.payload)
+                        }
+                      />
+                      {canRewind && (
+                        <div className="inline-actions">
+                          {rewindSeq === event.seq ? (
+                            <>
                               <Button
-                                icon={Undo2}
-                                tone="quiet"
-                                onClick={() => setRewindSeq(event.seq)}
+                                tone="danger"
+                                disabled={busy}
+                                onClick={() => void rewindTo(event.seq)}
                               >
-                                Voltar até aqui
+                                Confirmar (não restaura arquivos)
                               </Button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </article>
+                              <Button tone="quiet" onClick={() => setRewindSeq(null)}>
+                                Cancelar
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              icon={Undo2}
+                              tone="quiet"
+                              onClick={() => setRewindSeq(event.seq)}
+                            >
+                              Voltar até aqui
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </Turn>
                   ) : event.kind === 'tool_activity' ? (
-                    <ToolCallCard
-                      key={event.seq}
-                      payload={event.payload}
-                      createdAt={event.created_at}
-                    />
+                    <Turn tone="tool" at={event.created_at} key={event.seq}>
+                      <ToolCallCard payload={event.payload} />
+                    </Turn>
                   ) : (
-                    <article
-                      className={`message ${event.kind === 'agent_chunk' ? 'chunk' : ''}`}
-                      key={event.seq}
-                    >
-                      <div className="message-author">
-                        <span className="avatar brand">
-                          <Bot size={14} />
-                        </span>
-                        Agente
-                        <span className="spacer" />
-                        <time>{event.created_at}</time>
-                      </div>
+                    <Turn who="Agente" tone="agent" at={event.created_at} key={event.seq}>
                       <div className="message-content">
                         <Markdown
                           content={
@@ -759,7 +809,7 @@ export function SessionDetail({
                           }
                         />
                       </div>
-                    </article>
+                    </Turn>
                   )
                 )}
 
@@ -880,7 +930,6 @@ export function SessionDetail({
                   )}
                   {activeStates.includes(task.state) && (
                     <Button
-                      tone="quiet"
                       disabled={sending || !draft.trim()}
                       onClick={() => void sendMessage('queue')}
                     >
@@ -889,7 +938,7 @@ export function SessionDetail({
                   )}
                   <Button
                     icon={Send}
-                    tone="primary"
+                    tone="accent"
                     disabled={sending || !draft.trim()}
                     onClick={() => void sendMessage()}
                   >

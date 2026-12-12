@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { api, useResource } from './api';
 import { AsyncForm, Button, Dialog, ErrorBox, Field, PageHead, toast } from './components';
-import { usd } from './model';
+import { spendSeries, usd, type DaySpend } from './model';
+import { useNow } from './wave';
 import type { Snapshot, Task } from './types';
 
 export function Settings({ data }: { data: Snapshot }) {
@@ -69,10 +70,17 @@ export function Settings({ data }: { data: Snapshot }) {
 
       <div className="settings-pane">
         <div className="settings-page">
+          <PageHead
+            title="Configurações"
+            eyebrow={
+              navGroups
+                .flatMap<{ id: string; title: string }>(group => group.items)
+                .find(item => item.id === section)?.title
+            }
+          />
           <ErrorBox message={sectionError} />
           {section === 'general' && (
             <>
-              <PageHead title="Políticas e orçamento" eyebrow="Configurações" />
               {saved && (
                 <div className="success-inline" role="status">
                   <Check size={16} />
@@ -633,95 +641,119 @@ export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => v
     anchor.click();
     URL.revokeObjectURL(url);
   }
+  const [range, setRange] = useState(7);
+  const now = useNow();
+  const [since] = useState(() => new Date(Date.now() - 31 * 86_400_000).toISOString());
+  const spend = useResource<{ days: DaySpend[] }>(
+    `spend?since=${encodeURIComponent(since)}`,
+    5000
+  ).data;
+  const series = spendSeries(spend?.days ?? [], now, range);
+  const peak = Math.max(1, ...series.map(item => item.cost_micros));
+
   return (
     <div className="page-content">
-      <PageHead title="Uso e orçamento" eyebrow="Governança">
+      <PageHead title="Uso e orçamento">
+        <div className="view-toggle">
+          {[7, 30].map(days => (
+            <button
+              key={days}
+              type="button"
+              className={range === days ? 'selected' : ''}
+              aria-pressed={range === days}
+              onClick={() => setRange(days)}
+            >
+              {days} dias
+            </button>
+          ))}
+        </div>
         <Button icon={Download} onClick={download}>
           Exportar consumo
         </Button>
       </PageHead>
-      <div className="kpi-strip">
-        <div className="kpi">
+      <div className="stat-row">
+        <div>
           <span>Gasto registrado</span>
           <strong>{usd(spent)}</strong>
         </div>
-        <div className="kpi">
+        <div>
           <span>Orçamentos das tarefas</span>
           <strong>{usd(ceiling)}</strong>
         </div>
-        <div className="kpi">
+        <div>
           <span>Tokens registrados</span>
           <strong>{tokens.toLocaleString('pt-BR')}</strong>
         </div>
-        <div className="kpi">
+        <div>
           <span>Política</span>
-          <strong className="policy-value">
-            {data.config.policy.strict_budget ? 'Estrita' : 'Consultiva'}
-          </strong>
+          <strong>{data.config.policy.strict_budget ? 'Estrita' : 'Consultiva'}</strong>
         </div>
       </div>
-      <section className="info-panel">
-        <ShieldCheck size={19} />
-        <div>
-          <h3>Consumo medido, sem estimativas de economia</h3>
-          <p>
-            Chamadas HTTP registram o uso informado pelo provedor. Em ACP, o consumo não está
-            disponível e fica fora desses totais. Reservas sem confirmação são contabilizadas
-            conservadoramente.
-          </p>
-        </div>
-      </section>
-      <section className="panel">
-        <div className="section-title">
-          <h2>Consumo por tarefa</h2>
-          <span>{data.tasks.length}</span>
-        </div>
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Tarefa</th>
-                <th>Gasto</th>
-                <th>Orçamento</th>
-                <th>Utilização</th>
-                <th>Tokens</th>
+      <figure className="spend-chart">
+        <figcaption>Gasto por dia</figcaption>
+        <ol>
+          {series.map((item, index) => {
+            const label = `${item.day.slice(8)}/${item.day.slice(5, 7)}`;
+            return (
+              <li key={item.day} title={`${label}: ${usd(item.cost_micros)}`}>
+                <b>{item.cost_micros > 0 && usd(item.cost_micros)}</b>
+                <i style={{ height: `${(item.cost_micros / peak) * 100}px` }} />
+                <span>{range === 7 || (series.length - 1 - index) % 5 === 0 ? label : ''}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </figure>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Tarefa</th>
+              <th>Gasto</th>
+              <th>Orçamento</th>
+              <th>Utilização</th>
+              <th>Tokens</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.tasks.map(task => (
+              <tr key={task.id}>
+                <td>
+                  <button className="table-link" onClick={() => open(task)}>
+                    {task.title}
+                    <small>{task.id}</small>
+                  </button>
+                </td>
+                <td className="mono">{usd(task.spent_micros)}</td>
+                <td className="mono">{usd(task.cost_ceiling_micros)}</td>
+                <td>
+                  <div
+                    className="budget-bar"
+                    role="meter"
+                    aria-label={`Orçamento de ${task.title}`}
+                    aria-valuemin={0}
+                    aria-valuemax={task.cost_ceiling_micros || 1}
+                    aria-valuenow={task.spent_micros}
+                  >
+                    <span
+                      style={{
+                        width: `${Math.min(100, task.cost_ceiling_micros ? (task.spent_micros / task.cost_ceiling_micros) * 100 : 0)}%`,
+                      }}
+                    />
+                  </div>
+                </td>
+                <td className="mono">{task.used_tokens.toLocaleString('pt-BR')}</td>
               </tr>
-            </thead>
-            <tbody>
-              {data.tasks.map(task => (
-                <tr key={task.id}>
-                  <td>
-                    <button className="table-link" onClick={() => open(task)}>
-                      {task.title}
-                      <small>{task.id}</small>
-                    </button>
-                  </td>
-                  <td className="mono">{usd(task.spent_micros)}</td>
-                  <td className="mono">{usd(task.cost_ceiling_micros)}</td>
-                  <td>
-                    <div
-                      className="budget-bar"
-                      role="meter"
-                      aria-label={`Orçamento de ${task.title}`}
-                      aria-valuemin={0}
-                      aria-valuemax={task.cost_ceiling_micros || 1}
-                      aria-valuenow={task.spent_micros}
-                    >
-                      <span
-                        style={{
-                          width: `${Math.min(100, task.cost_ceiling_micros ? (task.spent_micros / task.cost_ceiling_micros) * 100 : 0)}%`,
-                        }}
-                      />
-                    </div>
-                  </td>
-                  <td className="mono">{task.used_tokens.toLocaleString('pt-BR')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!data.tasks.length && <p className="empty-table">Nenhuma tarefa registrada.</p>}
-        </div>
-      </section>
+            ))}
+          </tbody>
+        </table>
+        {!data.tasks.length && <p className="empty-table">Nenhuma tarefa registrada.</p>}
+      </div>
+      <p className="page-note">
+        Consumo medido, sem estimativas de economia. Chamadas HTTP registram o uso informado pelo
+        provedor. Em ACP, o consumo não está disponível e fica fora desses totais. Reservas sem
+        confirmação são contabilizadas conservadoramente.
+      </p>
     </div>
   );
 }

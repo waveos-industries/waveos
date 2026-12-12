@@ -123,14 +123,6 @@ export interface Schedule {
   next_run: number;
   last_error: string | null;
 }
-export interface TerminalEntry {
-  id: string;
-  command: string;
-  cwd: string;
-  output: string;
-  exit_code: number | null;
-  state: string;
-}
 export interface Profile {
   id: string;
   name: string;
@@ -296,7 +288,6 @@ export interface Snapshot {
   config: Config;
   agents: Agent[];
   schedules: Schedule[];
-  terminal: { active: boolean; history: TerminalEntry[] };
   profiles: Profile[];
   active_profile: string;
   extensions: ExtensionView[];

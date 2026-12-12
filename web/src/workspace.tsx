@@ -1,6 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -13,7 +12,6 @@ import {
   GitCompareArrows,
   Save,
   Search,
-  Square,
   Terminal as TerminalIcon,
   Trash2,
   X,
@@ -27,11 +25,15 @@ import {
   Empty,
   ErrorBox,
   Field,
+  LineItem,
   Loading,
   PageHead,
+  SectionHead,
+  StateBadge,
   toast,
 } from './components';
 import { highlightLine } from './highlight';
+import { Shell } from './shell';
 import { activeStates } from './model';
 import type { Snapshot, Task } from './types';
 
@@ -152,10 +154,12 @@ export function Worktrees({
   data,
   openFiles,
   open,
+  openTerminal,
 }: {
   data: Snapshot;
   openFiles: (task?: Task) => void;
   open: (task: Task) => void;
+  openTerminal: () => void;
 }) {
   const [committing, setCommitting] = useState<Task | null>(null);
   const [removing, setRemoving] = useState<Task | null>(null);
@@ -163,85 +167,69 @@ export function Worktrees({
 
   return (
     <div className="page-content">
-      <PageHead title="Workspaces" eyebrow="Isolamento de trabalho" />
-      <p className="page-description">
-        Acompanhe o checkout principal e as worktrees preservadas para revisão.
-      </p>
-      <section className="panel workspace-card">
-        <span className="workspace-icon">
-          <FolderGit2 size={25} />
-        </span>
-        <div className="grow">
-          <h2>{data.project.name}</h2>
-          <p className="mono muted">{data.project.path}</p>
-          <span className="connection-pill configured">
-            <i />
-            Checkout principal
-          </span>
-        </div>
+      <PageHead title="Workspaces" eyebrow="Checkout principal e worktrees preservadas" />
+      <SectionHead title="Checkout principal" />
+      <LineItem
+        icon={FolderGit2}
+        title={data.project.name}
+        detail={<span className="mono">{data.project.path}</span>}
+      >
+        <Button icon={TerminalIcon} onClick={openTerminal}>
+          Abrir terminal
+        </Button>
         <Button icon={Code2} onClick={() => openFiles()}>
           Explorar arquivos
         </Button>
-      </section>
-      <div className="section-title">
-        <h2>Worktrees das tarefas</h2>
-        <span>{worktrees.length}</span>
-      </div>
+      </LineItem>
+      <SectionHead title="Worktrees das tarefas" count={worktrees.length} />
       {worktrees.length ? (
-        <div className="workspace-grid">
-          {worktrees.map(task => {
-            const busy = activeStates.includes(task.state);
-            return (
-              <section className="panel workspace-card" key={task.id}>
-                <span className="workspace-icon">
-                  <GitBranch size={22} />
-                </span>
-                <div className="grow">
-                  <button className="text-link" onClick={() => open(task)}>
-                    {task.title}
-                  </button>
-                  <p className="mono muted break">{task.workspace}</p>
-                  <small>{busy ? 'Em uso' : 'Preservada para revisão'}</small>
-                </div>
-                <div className="inline-actions">
-                  <Button
-                    icon={GitCompareArrows}
-                    title="Ver arquivos e alterações"
-                    onClick={() => openFiles(task)}
-                  />
-                  <Button
-                    icon={GitCommitHorizontal}
-                    title="Fazer commit na branch da worktree"
-                    disabled={busy}
-                    onClick={() => setCommitting(task)}
-                  />
-                  <Button
-                    tone="danger quiet"
-                    icon={Trash2}
-                    title="Remover worktree"
-                    disabled={busy}
-                    onClick={() => setRemoving(task)}
-                  />
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        worktrees.map(task => {
+          const busy = activeStates.includes(task.state);
+          return (
+            <LineItem
+              key={task.id}
+              icon={GitBranch}
+              title={
+                <button className="text-link" onClick={() => open(task)}>
+                  {task.title}
+                </button>
+              }
+              detail={
+                <>
+                  <span className="mono break">{task.workspace}</span>,{' '}
+                  {busy ? 'em uso' : 'preservada para revisão'}
+                </>
+              }
+            >
+              <StateBadge task={task} />
+              <Button icon={GitCompareArrows} onClick={() => openFiles(task)}>
+                Ver diff
+              </Button>
+              <Button
+                icon={GitCommitHorizontal}
+                title="Fazer commit na branch da worktree"
+                disabled={busy}
+                onClick={() => setCommitting(task)}
+              />
+              <Button
+                tone="danger quiet"
+                icon={Trash2}
+                title="Remover worktree"
+                disabled={busy}
+                onClick={() => setRemoving(task)}
+              />
+            </LineItem>
+          );
+        })
       ) : (
         <Empty icon={GitBranch} title="Cada tarefa pode ter seu próprio espaço">
           Ao executar uma tarefa em modo worktree, o checkout isolado aparecerá aqui.
         </Empty>
       )}
-      <section className="info-panel">
-        <GitBranch size={19} />
-        <div>
-          <h3>Revise antes de integrar</h3>
-          <p>
-            As worktrees isolam arquivos e são preservadas ao terminar. Commits, merges e remoções
-            continuam sob seu controle.
-          </p>
-        </div>
-      </section>
+      <p className="page-note">
+        As worktrees isolam arquivos e são preservadas ao terminar. Commits, merges e remoções
+        continuam sob seu controle.
+      </p>
 
       {committing && (
         <Dialog title={`Commit · ${committing.title}`} onClose={() => setCommitting(null)}>
@@ -297,6 +285,19 @@ export function Files({ data, task }: { data: Snapshot; task?: Task }) {
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState<'files' | 'diff'>('files');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [docked, setDocked] = useState(false);
+  const screenRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function toggle(event: KeyboardEvent) {
+      if (!event.ctrlKey || event.code !== 'Backquote' || !screenRef.current?.offsetParent) return;
+      event.preventDefault();
+      setDocked(value => !value);
+    }
+    window.addEventListener('keydown', toggle);
+    return () => window.removeEventListener('keydown', toggle);
+  }, []);
+
   const suffix = task ? `?task=${encodeURIComponent(task.id)}` : '';
   const { data: listing, error } = useResource<{ root: string; files: string[] }>(
     `files${suffix}`,
@@ -329,99 +330,111 @@ export function Files({ data, task }: { data: Snapshot; task?: Task }) {
   }
 
   return (
-    <div className="files-view">
-      <aside className="file-tree">
-        <header>
-          <FolderGit2 size={14} />
-          <strong>{task ? task.title : data.project.name}</strong>
-        </header>
-        <label className="search-box">
-          <Search size={14} />
-          <input
-            aria-label="Filtrar arquivos"
-            placeholder="Filtrar arquivos…"
-            value={search}
-            onChange={event => setSearch(event.target.value)}
-          />
-        </label>
-        <div className="tree-scroll">
-          <ErrorBox message={error} />
-          {!listing && !error && <Loading />}
-          {listing && visibleFiles.length > 0 && (
-            <FileTreeBranch
-              nodes={tree}
-              depth={0}
-              selected={selected}
-              mode={mode}
-              expanded={expanded}
-              forceExpand={search.trim().length > 0}
-              onToggleDir={path =>
-                setExpanded(previous => ({ ...previous, [path]: !previous[path] }))
-              }
-              onSelectFile={openFile}
+    <div className="files-screen" ref={screenRef}>
+      <PageHead title="Arquivos" eyebrow={task ? task.title : data.project.name}>
+        <Button icon={TerminalIcon} onClick={() => setDocked(value => !value)}>
+          {docked ? 'Ocultar terminal' : 'Abrir terminal'}
+          <kbd>⌃`</kbd>
+        </Button>
+      </PageHead>
+      <div className="files-view">
+        <aside className="file-tree">
+          <label className="search-box">
+            <Search size={14} />
+            <input
+              aria-label="Filtrar arquivos"
+              placeholder="Filtrar arquivos…"
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+            />
+          </label>
+          <div className="tree-scroll">
+            <ErrorBox message={error} />
+            {!listing && !error && <Loading />}
+            {listing && visibleFiles.length > 0 && (
+              <FileTreeBranch
+                nodes={tree}
+                depth={0}
+                selected={selected}
+                mode={mode}
+                expanded={expanded}
+                forceExpand={search.trim().length > 0}
+                onToggleDir={path =>
+                  setExpanded(previous => ({ ...previous, [path]: !previous[path] }))
+                }
+                onSelectFile={openFile}
+              />
+            )}
+            {listing && !listing.files.length && (
+              <p className="empty-table">Nenhum arquivo listado pelo Git.</p>
+            )}
+            {listing && listing.files.length > 0 && !visibleFiles.length && (
+              <p className="empty-table">Nenhum arquivo corresponde ao filtro.</p>
+            )}
+          </div>
+          <button
+            className={`tree-diff ${mode === 'diff' ? 'selected' : ''}`}
+            onClick={() => setMode('diff')}
+          >
+            <GitCompareArrows size={15} />
+            Alterações do workspace
+          </button>
+        </aside>
+
+        <div className="file-body">
+          {openFiles.length > 0 && mode === 'files' && (
+            <div className="file-tabs" role="tablist" aria-label="Arquivos abertos">
+              {openFiles.map(filePath => {
+                const name = filePath.split('/').pop() ?? filePath;
+                const isActive = selected === filePath;
+                return (
+                  <div key={filePath} className={`file-tab ${isActive ? 'active' : ''}`}>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      title={filePath}
+                      onClick={() => setSelected(filePath)}
+                    >
+                      <FileCode2 size={13} />
+                      <span>{name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="file-tab-close"
+                      aria-label={`Fechar ${name}`}
+                      onClick={() => closeFile(filePath)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {mode === 'diff' ? (
+            <Diff task={task} />
+          ) : selected ? (
+            <Editor
+              key={`${task?.id ?? 'root'}:${selected}`}
+              path={selected}
+              task={task}
+              onClose={() => closeFile(selected)}
+            />
+          ) : (
+            <Empty icon={FileCode2} title="Seu código, no contexto certo">
+              Selecione um arquivo para ler ou editar, ou revise as alterações do workspace.
+            </Empty>
+          )}
+          {docked && (
+            <Shell
+              project={data.project.path}
+              task={task?.workspace && task.mode === 'worktree' ? task.id : ''}
+              cwd={task?.workspace ?? data.project.path}
+              docked
             />
           )}
-          {listing && !listing.files.length && (
-            <p className="empty-table">Nenhum arquivo listado pelo Git.</p>
-          )}
-          {listing && listing.files.length > 0 && !visibleFiles.length && (
-            <p className="empty-table">Nenhum arquivo corresponde ao filtro.</p>
-          )}
         </div>
-        <button
-          className={`tree-diff ${mode === 'diff' ? 'selected' : ''}`}
-          onClick={() => setMode('diff')}
-        >
-          <GitCompareArrows size={15} />
-          Alterações do workspace
-        </button>
-      </aside>
-
-      <div className="file-body">
-        {openFiles.length > 0 && mode === 'files' && (
-          <div className="file-tabs" role="tablist" aria-label="Arquivos abertos">
-            {openFiles.map(filePath => {
-              const name = filePath.split('/').pop() ?? filePath;
-              const isActive = selected === filePath;
-              return (
-                <div key={filePath} className={`file-tab ${isActive ? 'active' : ''}`}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    title={filePath}
-                    onClick={() => setSelected(filePath)}
-                  >
-                    <FileCode2 size={13} />
-                    <span>{name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="file-tab-close"
-                    aria-label={`Fechar ${name}`}
-                    onClick={() => closeFile(filePath)}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {mode === 'diff' ? (
-          <Diff task={task} />
-        ) : selected ? (
-          <Editor
-            key={`${task?.id ?? 'root'}:${selected}`}
-            path={selected}
-            task={task}
-            onClose={() => closeFile(selected)}
-          />
-        ) : (
-          <Empty icon={FileCode2} title="Seu código, no contexto certo">
-            Selecione um arquivo para ler ou editar, ou revise as alterações do workspace.
-          </Empty>
-        )}
       </div>
     </div>
   );
@@ -629,39 +642,14 @@ function Editor({ path, task, onClose }: { path: string; task?: Task; onClose: (
 }
 
 export function Terminal({ data }: { data: Snapshot }) {
-  const [command, setCommand] = useState('');
   const [task, setTask] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const running = busy || data.terminal.active;
-
-  async function execute(event: React.FormEvent) {
-    event.preventDefault();
-    if (!command.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api('terminal', 'POST', { command, task: task || null });
-      setCommand('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <section className="terminal-view">
-      <div className="listing-toolbar">
-        <span className="toolbar-label">
-          <TerminalIcon size={16} />
-          Terminal do projeto
-        </span>
-        <span className="spacer" />
+      <PageHead title="Terminal" eyebrow="Shell interativo no workspace">
         <select
           aria-label="Workspace do terminal"
           value={task}
-          disabled={running}
           onChange={event => setTask(event.target.value)}
         >
           <option value="">Checkout principal</option>
@@ -673,68 +661,12 @@ export function Terminal({ data }: { data: Snapshot }) {
               </option>
             ))}
         </select>
-        {running && (
-          <Button
-            icon={Square}
-            tone="danger"
-            onClick={() => void api('terminal/cancel', 'POST').catch(err => setError(err.message))}
-          >
-            Interromper
-          </Button>
-        )}
-      </div>
-      <div className="terminal-history">
-        <div className="terminal-welcome">
-          <span className="terminal-logo">W</span>
-          <div>
-            <strong>WaveOS Terminal</strong>
-            <p>Comandos shell executados no workspace escolhido, com timeout e saída persistida.</p>
-          </div>
-        </div>
-        {data.terminal.history.map(entry => (
-          <article className="terminal-entry" key={entry.id}>
-            <div>
-              <span className="brand">❯</span>
-              <strong>{entry.command}</strong>
-              <span className="spacer" />
-              <small>
-                {entry.state === 'running'
-                  ? 'Executando…'
-                  : entry.state === 'stopped'
-                    ? 'Interrompido'
-                    : `exit ${entry.exit_code}`}
-              </small>
-            </div>
-            <pre>
-              {entry.output || (entry.state === 'running' ? 'Aguardando saída…' : 'Sem saída.')}
-            </pre>
-            <small className="muted">{entry.cwd}</small>
-          </article>
-        ))}
-      </div>
-      <ErrorBox message={error} />
-      <form className="terminal-composer" onSubmit={execute}>
-        <label className="shell-prompt" htmlFor="terminal-command">
-          ❯
-        </label>
-        <input
-          id="terminal-command"
-          value={command}
-          onChange={event => setCommand(event.target.value)}
-          placeholder="Digite um comando shell…"
-          disabled={running}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <Button
-          type="submit"
-          tone="primary"
-          disabled={running || !command.trim()}
-          icon={ArrowUpRight}
-        >
-          Executar
-        </Button>
-      </form>
+      </PageHead>
+      <Shell
+        project={data.project.path}
+        task={task}
+        cwd={data.tasks.find(item => item.id === task)?.workspace ?? data.project.path}
+      />
     </section>
   );
 }

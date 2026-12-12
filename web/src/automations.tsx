@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Clock3, Pause, Play, Plus, Save, Timer, Trash2 } from 'lucide-react';
-import { api } from './api';
+import { Clock3, Plus, Save, Timer, Trash2 } from 'lucide-react';
+import { api, useResource } from './api';
 import {
   AsyncForm,
   Button,
@@ -13,7 +13,83 @@ import {
   toast,
 } from './components';
 import { firingSummary, usd } from './model';
+import { buildWave, useNow, Wave } from './wave';
 import type { Schedule, ScheduleHistory, Snapshot } from './types';
+
+function countLabel(schedules: Schedule[]): string {
+  const active = schedules.filter(item => item.enabled).length;
+  return `${schedules.length} ${schedules.length === 1 ? 'cadastrada' : 'cadastradas'}, ${active} ${active === 1 ? 'ativa' : 'ativas'}`;
+}
+
+function interval(schedule: Schedule): string {
+  if (schedule.event) return 'evento do GitHub';
+  return schedule.interval_secs >= 3600
+    ? `a cada ${schedule.interval_secs / 3600} h`
+    : `a cada ${schedule.interval_secs / 60} min`;
+}
+
+function ScheduleRow({
+  schedule,
+  edit,
+  history,
+  toggle,
+}: {
+  schedule: Schedule;
+  edit: () => void;
+  history: () => void;
+  toggle: () => void;
+}) {
+  const firings =
+    useResource<ScheduleHistory>(`schedules/${schedule.id}/history`, 10_000).data?.firings ?? [];
+  const now = useNow();
+  const times = firings.map(firing => (firing.started_at ?? firing.scheduled_at) * 1000);
+  const from = times.length ? Math.min(...times) : now;
+
+  return (
+    <>
+      <div className="automation-row" role="row">
+        <span role="cell" className="automation-name">
+          <button className="text-link" title={schedule.title} onClick={edit}>
+            {schedule.title}
+          </button>
+          <small>
+            {schedule.loop_id ? `Loop ${schedule.loop_id}, ` : ''}
+            {schedule.runs} / {schedule.max_runs} execuções,{' '}
+            {schedule.enabled
+              ? `próxima ${new Date(schedule.next_run * 1000).toLocaleString('pt-BR')}`
+              : 'pausada'}
+          </small>
+        </span>
+        <span role="cell">{interval(schedule)}</span>
+        <span role="cell" className="mono">
+          {usd(schedule.remaining_micros)}
+        </span>
+        <span role="cell" className="automation-runs">
+          <Wave
+            values={buildWave(
+              times.map(time => new Date(time).toISOString()),
+              from,
+              now,
+              40
+            )}
+            state={times.length ? 'InProgress' : 'Planned'}
+          />
+          <Button icon={Clock3} title="Histórico" onClick={history} />
+        </span>
+        <span role="cell">
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={`Ativar ${schedule.title}`}
+            checked={schedule.enabled}
+            onChange={toggle}
+          />
+        </span>
+      </div>
+      {schedule.last_error && <ErrorBox message={schedule.last_error} />}
+    </>
+  );
+}
 
 export function Automations({ data }: { data: Snapshot }) {
   const [editing, setEditing] = useState<Schedule | null>(null);
@@ -62,51 +138,29 @@ export function Automations({ data }: { data: Snapshot }) {
 
   return (
     <div className="page-content">
-      <PageHead title="Automações" eyebrow="Agentes que voltam ao trabalho">
+      <PageHead title="Automações" eyebrow={countLabel(data.schedules)}>
         <Button tone="primary" icon={Plus} onClick={create} disabled={!data.tasks.length}>
           Nova automação
         </Button>
       </PageHead>
-      <p className="page-description">
-        Repita uma tarefa com intervalo e orçamento definidos. As automações funcionam enquanto a
-        interface Rust estiver em execução.
-      </p>
       <ErrorBox message={error} />
       {data.schedules.length ? (
-        <div className="automation-list">
+        <div className="automation-table" role="table" aria-label="Automações">
+          <div className="automation-row automation-head" role="row">
+            <span role="columnheader">Automação</span>
+            <span role="columnheader">Intervalo</span>
+            <span role="columnheader">Reserva</span>
+            <span role="columnheader">Últimas execuções</span>
+            <span role="columnheader">Ativa</span>
+          </div>
           {data.schedules.map(schedule => (
-            <section className="panel automation-card" key={schedule.id}>
-              <span className={`automation-icon ${schedule.enabled ? 'brand' : ''}`}>
-                <Timer size={22} />
-              </span>
-              <div className="grow">
-                <button className="text-link" onClick={() => setEditing(schedule)}>
-                  {schedule.title}
-                </button>
-                <p>
-                  {schedule.event ? 'Por evento do GitHub' : 'A cada'}{' '}
-                  {!schedule.event &&
-                    (schedule.interval_secs >= 3600
-                      ? `${schedule.interval_secs / 3600} h`
-                      : `${schedule.interval_secs / 60} min`)}
-                  {schedule.loop_id ? ` · Loop ${schedule.loop_id}` : ''} · {schedule.runs} /{' '}
-                  {schedule.max_runs} execuções
-                </p>
-                <small>
-                  {schedule.enabled
-                    ? `Próxima: ${new Date(schedule.next_run * 1000).toLocaleString('pt-BR')}`
-                    : 'Pausada'}{' '}
-                  · Reserva disponível {usd(schedule.remaining_micros)}
-                </small>
-                {schedule.last_error && <ErrorBox message={schedule.last_error} />}
-              </div>
-              <Button icon={Clock3} onClick={() => void showHistory(schedule)}>
-                Histórico
-              </Button>
-              <Button icon={schedule.enabled ? Pause : Play} onClick={() => void toggle(schedule)}>
-                {schedule.enabled ? 'Pausar' : 'Ativar'}
-              </Button>
-            </section>
+            <ScheduleRow
+              key={schedule.id}
+              schedule={schedule}
+              edit={() => setEditing(schedule)}
+              history={() => void showHistory(schedule)}
+              toggle={() => void toggle(schedule)}
+            />
           ))}
         </div>
       ) : (
@@ -124,6 +178,10 @@ export function Automations({ data }: { data: Snapshot }) {
             : 'Crie uma tarefa primeiro. Ela será o modelo das próximas execuções.'}
         </Empty>
       )}
+
+      <p className="page-note">
+        As automações funcionam enquanto a interface Rust estiver em execução.
+      </p>
 
       {editing && (
         <Dialog title={editing.title || 'Nova automação'} onClose={() => setEditing(null)}>

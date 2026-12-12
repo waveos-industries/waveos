@@ -583,6 +583,53 @@ impl Store {
         .await?)
     }
 
+    pub async fn activity(&self, since: &str) -> Result<serde_json::Value> {
+        let rows = sqlx::query(
+            "SELECT task_id, kind, created_at FROM (SELECT seq, task_id, kind, created_at \
+             FROM events WHERE archived = 0 AND created_at >= datetime(?) \
+             ORDER BY seq DESC LIMIT 20000) ORDER BY seq",
+        )
+        .bind(since)
+        .fetch_all(&self.reader)
+        .await?;
+        let mut tasks = serde_json::Map::new();
+        for row in rows {
+            let event = serde_json::json!({
+                "at": row.try_get::<String, _>("created_at")?,
+                "kind": row.try_get::<String, _>("kind")?,
+            });
+            if let Some(events) = tasks
+                .entry(row.try_get::<String, _>("task_id")?)
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+                .as_array_mut()
+            {
+                events.push(event);
+            }
+        }
+        Ok(serde_json::Value::Object(tasks))
+    }
+
+    pub async fn daily_spend(&self, since: &str) -> Result<serde_json::Value> {
+        sqlx::query(
+            "SELECT date(created_at, 'localtime') AS day, SUM(cost_micros) AS cost, \
+             SUM(tokens) AS tokens FROM run_usage WHERE created_at >= datetime(?) \
+             GROUP BY day ORDER BY day",
+        )
+        .bind(since)
+        .fetch_all(&self.reader)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(serde_json::json!({
+                "day": row.try_get::<String, _>("day")?,
+                "cost_micros": row.try_get::<i64, _>("cost")?,
+                "tokens": row.try_get::<i64, _>("tokens")?,
+            }))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(serde_json::Value::Array)
+    }
+
     pub async fn events(&self, id: &str) -> Result<Vec<serde_json::Value>> {
         sqlx::query(
             "SELECT seq, kind, payload, created_at, run_id, attempt, turn_id FROM events \

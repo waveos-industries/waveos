@@ -67,7 +67,6 @@ export function ExtensionDetailDialog({
         <MarketplaceLogo name={title} iconUrl={iconUrl} tier={tier} size="lg" />
         <div className="marketplace-detail-summary">
           <div className="catalog-title">
-            <strong>{title}</strong>
             <span
               className={
                 tier === 'official' ? 'catalog-badge catalog-badge-official' : 'catalog-badge'

@@ -20,8 +20,7 @@ async fn redacted(app: &Shared, value: impl serde::Serialize) -> ApiResult<Json<
 pub(super) async fn drive(app: &Shared, run_id: &str) -> Result<()> {
     anyhow::ensure!(!app.is_stopping(), "O WaveOS está encerrando");
     anyhow::ensure!(
-        !app.terminal_active
-            .load(std::sync::atomic::Ordering::Acquire),
+        !app.terminal_busy(),
         super::conflict(
             "Um comando manual está em execução; aguarde ou interrompa antes de iniciar um agente"
         )

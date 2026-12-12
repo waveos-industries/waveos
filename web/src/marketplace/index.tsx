@@ -332,11 +332,11 @@ export function Marketplace({ data }: { data: Snapshot }) {
             Fontes ({data.marketplace_sources.length})
           </button>
         </div>
-        <Button icon={Plus} onClick={() => setManualOpen(true)}>
-          Instalar pacote
-        </Button>
         <Button icon={RefreshCw} onClick={refreshAll} disabled={busy}>
           {busy ? 'Atualizando…' : 'Atualizar'}
+        </Button>
+        <Button icon={Plus} tone="primary" onClick={() => setManualOpen(true)}>
+          Instalar pacote
         </Button>
       </PageHead>
 

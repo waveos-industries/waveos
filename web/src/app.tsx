@@ -344,13 +344,20 @@ export function App() {
       case 'tasks':
         return <Sessions data={data} open={open} create={() => setCreating(true)} list />;
       case 'agents':
-        return <Agents data={data} />;
+        return <Agents data={data} openSettings={() => navigate('settings')} />;
       case 'marketplace':
         return <Marketplace data={data} />;
       case 'automations':
         return <Automations data={data} />;
       case 'worktrees':
-        return <Worktrees data={data} openFiles={files} open={open} />;
+        return (
+          <Worktrees
+            data={data}
+            openFiles={files}
+            open={open}
+            openTerminal={() => navigate('terminal')}
+          />
+        );
       case 'files':
         return <Files key={tab.key} data={data} task={task} />;
       case 'terminal':
@@ -623,31 +630,33 @@ export function App() {
                 hidden={!isPrimary && !isSecondary}
                 style={paneStyle}
               >
-                <header className="window-head">
-                  <div className="window-title">
-                    <span className="window-dot" />
-                    <span>{tab.task && tab.view === 'sessions' ? 'Sessão' : tab.title}</span>
-                    {data && <small>{data.project.name}</small>}
-                  </div>
-                  <span className="spacer" />
-                  {tab.view === 'home' && (
-                    <button className="window-action" onClick={() => setPlanning(true)}>
-                      <Sparkles size={13} />
-                      Planejar
+                {secondary && (isPrimary || isSecondary) && (
+                  <header className="window-head">
+                    <div className="window-title">
+                      <span className="window-dot" />
+                      <span>{tab.task && tab.view === 'sessions' ? 'Sessão' : tab.title}</span>
+                      {data && <small>{data.project.name}</small>}
+                    </div>
+                    <span className="spacer" />
+                    {tab.view === 'home' && (
+                      <button className="window-action" onClick={() => setPlanning(true)}>
+                        <Sparkles size={13} />
+                        Planejar
+                      </button>
+                    )}
+                    <button
+                      className="window-close"
+                      aria-label={`Fechar ${tab.title}`}
+                      onClick={() =>
+                        isSecondary
+                          ? setLayout(previous => ({ ...previous, split: false }))
+                          : closeTab(tab.key)
+                      }
+                    >
+                      <X size={15} />
                     </button>
-                  )}
-                  <button
-                    className="window-close"
-                    aria-label={`Fechar ${tab.title}`}
-                    onClick={() =>
-                      isSecondary
-                        ? setLayout(previous => ({ ...previous, split: false }))
-                        : closeTab(tab.key)
-                    }
-                  >
-                    <X size={15} />
-                  </button>
-                </header>
+                  </header>
+                )}
                 <div className="window-content">{surface(tab)}</div>
               </section>
             );

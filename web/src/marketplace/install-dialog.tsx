@@ -86,7 +86,7 @@ export function InstallDialog({
   return (
     <Dialog title={`Instalar ${pending.preview.manifest.name}`} onClose={onClose} wide>
       <div className="dialog-body">
-        <p>{pending.preview.manifest.description || 'Sem descrição.'}</p>
+        <p className="muted">{pending.preview.manifest.description || 'Sem descrição.'}</p>
         <dl className="about-list">
           <dt>Versão / Formato</dt>
           <dd className="mono">
@@ -144,6 +144,8 @@ export function InstallDialog({
       <AsyncForm
         label="Confirmar instalação"
         icon={Download}
+        tone="accent"
+        cancel={onClose}
         submit={async form => {
           if (needsTrustAck && !trustAck) {
             throw new Error('Confirme que revisou a origem desta extensão antes de instalar.');
