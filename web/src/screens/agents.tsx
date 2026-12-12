@@ -121,12 +121,12 @@ export function Agents({ data, openSettings }: { data: Snapshot; openSettings: (
         <Button onClick={openSettings}>Abrir configurações</Button>
       </LineItem>
       <Instances agents={instanceAgents(agents)} />
-      {editing && <AgentForm agent={editing} close={() => setEditing(null)} />}
+      {editing && <AgentForm data={data} agent={editing} close={() => setEditing(null)} />}
     </div>
   );
 }
 
-function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
+function AgentForm({ data, agent, close }: { data: Snapshot; agent: Agent; close: () => void }) {
   const [transport, setTransport] = useState(agent.model.transport);
   const [launch, setLaunch] = useState(JSON.stringify(agent.model.command));
   const [runtime, setRuntime] = useState(agent.model.runtime ?? '');
@@ -179,6 +179,12 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
                     timeout_secs: agent.limits?.timeout_secs ?? null,
                   },
                 };
+            if (transport === 'acp' && form.get('advisory') === 'on') {
+              await api('config', 'PUT', {
+                ...data.config,
+                policy: { ...data.config.policy, strict_budget: false },
+              });
+            }
             await api(`agents/${agent.id}`, 'PUT', {
               ...agent,
               ...behavior,
@@ -222,6 +228,18 @@ function AgentForm({ agent, close }: { agent: Agent; close: () => void }) {
               <option value="openai">API compatível com Chat Completions</option>
             </select>
           </Field>
+          {transport === 'acp' && data.config.policy.strict_budget && (
+            <label className="setting-switch">
+              <span>
+                <strong>Permitir execução sem teto de gasto</strong>
+                <small>
+                  Agentes de CLI são recusados no modo de orçamento estrito. Marcar desativa esse
+                  modo para o projeto; o gasto deles não é limitado pelo WaveOS.
+                </small>
+              </span>
+              <input type="checkbox" name="advisory" role="switch" />
+            </label>
+          )}
           {transport === 'acp' ? (
             <>
               <Field label="Adaptador">
