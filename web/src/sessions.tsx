@@ -45,7 +45,7 @@ import {
   toast,
 } from './components';
 import { Markdown } from './markdown';
-import { conversationPrompts, followConversation } from './conversation';
+import { conversationEvents, conversationPrompts, followConversation } from './conversation';
 import { Runs } from './runs';
 import { activeStates, columns, filtered, shortTime, stateNames, usd } from './model';
 import type { Detail, Event, Evidence, Priority, Snapshot, Task } from './types';
@@ -811,7 +811,7 @@ export function SessionDetail({
               </Turn>
             ))}
 
-            {events
+            {conversationEvents(events)
               .filter(event =>
                 ['user_message', 'agent_summary', 'agent_chunk', 'tool_activity'].includes(
                   event.kind

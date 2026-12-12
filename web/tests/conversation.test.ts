@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { conversationPrompts, followConversation } from '../src/conversation';
+import { conversationEvents, conversationPrompts, followConversation } from '../src/conversation';
 import type { Event } from '../src/types';
 
 const marker = '\n\n---\nFollow-up:\n';
@@ -94,5 +94,106 @@ describe('conversation following', () => {
 
   test('always resumes following on send', () => {
     expect(followConversation(false, { kind: 'send' })).toBe(true);
+  });
+});
+
+describe('conversation summaries', () => {
+  const event = (kind: string, payload: unknown): Event => ({ ...message(payload), kind });
+  const chunk = (text: string) => event('agent_chunk', text);
+  const summary = (text: string) => event('agent_summary', text);
+
+  test.each([
+    ['identical text', [chunk('Hello'), summary('Hello')], ['agent_chunk']],
+    [
+      'chunks separated by tools',
+      [chunk('Hello '), event('tool_activity', 'Read'), chunk('world'), summary('Hello world')],
+      ['agent_chunk', 'tool_activity', 'agent_chunk'],
+    ],
+    [
+      'transport metadata',
+      [chunk('Hello'), event('acp_session', { session_id: 'session' }), summary('Hello')],
+      ['agent_chunk', 'acp_session'],
+    ],
+    [
+      'new execution has its own summary',
+      [
+        chunk('First'),
+        summary('First'),
+        event('state', { state: 'InProgress' }),
+        chunk('Second'),
+        summary('First'),
+      ],
+      ['agent_chunk', 'state', 'agent_chunk', 'agent_summary'],
+    ],
+    ['summary only', [summary('Hello')], ['agent_summary']],
+    ['additional text', [chunk('Hello'), summary('Hello world')], ['agent_chunk', 'agent_summary']],
+    ['different text', [chunk('Hello'), summary('World')], ['agent_chunk', 'agent_summary']],
+    [
+      'truncated summary tail',
+      [chunk('Olá mundo'), summary('[truncated]\nmundo')],
+      ['agent_chunk'],
+    ],
+    [
+      'truncated chunk missing text',
+      [chunk('[truncated]\nmundo'), summary('Olá mundo')],
+      ['agent_chunk', 'agent_summary'],
+    ],
+    [
+      'matching truncated tails',
+      [chunk('[truncated]\nmundo'), summary('[truncated]\nmundo')],
+      ['agent_chunk'],
+    ],
+    [
+      'gap between chunks',
+      [chunk('Hello '), chunk('[truncated]\nworld'), summary('Hello world')],
+      ['agent_chunk', 'agent_chunk', 'agent_summary'],
+    ],
+    ['tiny limit prefix', [chunk('Hello world'), summary('Hello')], ['agent_chunk']],
+    [
+      'tiny chunk prefix loses text',
+      [chunk('Hello'), summary('Hello world')],
+      ['agent_chunk', 'agent_summary'],
+    ],
+    ['matching redaction', [chunk('Key [REDACTED]'), summary('Key [REDACTED]')], ['agent_chunk']],
+    [
+      'redaction across chunk boundary',
+      [chunk('Key fic'), chunk('tional'), summary('Key [REDACTED]')],
+      ['agent_chunk', 'agent_chunk', 'agent_summary'],
+    ],
+    [
+      'redaction cuts chunk',
+      [chunk('[truncated]\nACTED]'), summary('[REDACTED]')],
+      ['agent_chunk', 'agent_summary'],
+    ],
+    [
+      'previous summary boundary',
+      [chunk('Hello'), summary('Hello'), summary('Hello')],
+      ['agent_chunk', 'agent_summary'],
+    ],
+    [
+      'state boundary after failed execution',
+      [chunk('Hello'), event('state', { state: 'NeedsYou' }), summary('Hello')],
+      ['agent_chunk', 'state', 'agent_summary'],
+    ],
+    [
+      'user message boundary',
+      [chunk('Hello'), event('user_message', 'Again'), summary('Hello')],
+      ['agent_chunk', 'user_message', 'agent_summary'],
+    ],
+    [
+      'non-string summary',
+      [chunk('Hello'), event('agent_summary', { text: 'Hello' })],
+      ['agent_chunk', 'agent_summary'],
+    ],
+    [
+      'non-string chunk',
+      [event('agent_chunk', { text: 'Hello' }), summary('Hello')],
+      ['agent_chunk', 'agent_summary'],
+    ],
+    ['empty summary without chunks', [summary('')], ['agent_summary']],
+  ])('%s', (_name, events, kinds) => {
+    const original = structuredClone(events);
+    expect(conversationEvents(events as Event[]).map(item => item.kind)).toEqual(kinds);
+    expect(events).toEqual(original);
   });
 });

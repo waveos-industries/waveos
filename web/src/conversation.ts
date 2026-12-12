@@ -33,3 +33,21 @@ export function followConversation(following: boolean, event: FollowEvent): bool
   }
   return following;
 }
+
+export function conversationEvents(events: readonly Event[]): Event[] {
+  let chunks = '';
+  return events.filter(event => {
+    if (event.kind === 'agent_chunk') {
+      chunks = typeof event.payload === 'string' ? chunks + event.payload : '';
+    } else if (event.kind === 'agent_summary') {
+      const text =
+        typeof event.payload === 'string' ? event.payload.replace(/^\[truncated\]\n/, '') : null;
+      const repeated = text !== null && chunks.length > 0 && chunks.includes(text);
+      chunks = '';
+      return !repeated;
+    } else if (event.kind === 'state' || event.kind === 'user_message') {
+      chunks = '';
+    }
+    return true;
+  });
+}
