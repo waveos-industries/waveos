@@ -1,6 +1,6 @@
 import { Check, Download, ExternalLink, ShieldCheck } from 'lucide-react';
-import { Button } from '../components';
-import type { CatalogEntry, ExtensionView, TrustTier } from '../types';
+import { Button } from '../../components/components';
+import type { CatalogEntry, ExtensionView, TrustTier } from '../../types';
 import { MarketplaceLogo, resolveIconUrl } from './logo';
 
 const CATEGORY_LABELS: Record<string, string> = {

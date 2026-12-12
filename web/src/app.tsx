@@ -27,7 +27,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { api, useResource, useSnapshot } from './api';
+import { api, useResource, useSnapshot } from './api/api';
 import {
   AsyncForm,
   Button,
@@ -38,16 +38,16 @@ import {
   Loading,
   ToastHost,
   toast,
-} from './components';
-import { Dashboard } from './dashboard';
-import { Sessions, SessionDetail } from './sessions';
-import { TaskForm } from './task-form';
-import { Agents } from './agents';
-import { Marketplace } from './marketplace';
-import { Automations } from './automations';
-import { Budget, Settings, PlanDialog } from './settings';
-import { Files, Terminal, Worktrees } from './workspace';
-import { filtered } from './model';
+} from './components/components';
+import { Dashboard } from './screens/dashboard';
+import { Sessions, SessionDetail } from './screens/sessions';
+import { TaskForm } from './components/task-form';
+import { Agents } from './screens/agents';
+import { Marketplace } from './screens/marketplace';
+import { Automations } from './screens/automations';
+import { Budget, Settings, PlanDialog } from './screens/settings';
+import { Files, Terminal, Worktrees } from './screens/workspace';
+import { filtered } from './utils/model';
 import type { Tab, Task, View } from './types';
 
 const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] = [

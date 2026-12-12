@@ -1,8 +1,15 @@
 import { useState } from 'react';
 import { Globe, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
-import { api } from '../api';
-import { AsyncForm, Button, Dialog, Field, LineItem, SectionHead } from '../components';
-import type { MarketplaceSource } from '../types';
+import { api } from '../../api/api';
+import {
+  AsyncForm,
+  Button,
+  Dialog,
+  Field,
+  LineItem,
+  SectionHead,
+} from '../../components/components';
+import type { MarketplaceSource } from '../../types';
 
 const KIND_LABELS: Record<MarketplaceSource['kind'], string> = {
   feed: 'Catálogo',

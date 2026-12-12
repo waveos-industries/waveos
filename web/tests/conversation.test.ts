@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { conversationEvents, conversationPrompts, followConversation } from '../src/conversation';
+import {
+  conversationEvents,
+  conversationPrompts,
+  followConversation,
+} from '../src/utils/conversation';
 import type { Event } from '../src/types';
 
 const marker = '\n\n---\nFollow-up:\n';

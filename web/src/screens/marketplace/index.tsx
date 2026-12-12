@@ -12,8 +12,8 @@ import {
   Trash2,
   Unlink,
 } from 'lucide-react';
-import { api } from '../api';
-import { Button, Empty, ErrorBox, PageHead } from '../components';
+import { api } from '../../api/api';
+import { Button, Empty, ErrorBox, PageHead } from '../../components/components';
 import type {
   BrowsePage,
   CatalogEntry,
@@ -23,7 +23,7 @@ import type {
   OAuthStatus,
   SectionsResponse,
   Snapshot,
-} from '../types';
+} from '../../types';
 import { MarketplaceBrowse } from './browse';
 import { ExtensionDetailDialog } from './detail';
 import {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { blockedNotice, terminalPath } from '../src/model';
+import { blockedNotice, terminalPath } from '../src/utils/model';
 
 describe('terminal protocol', () => {
   test('reads the reason when the server blocks typing', () => {

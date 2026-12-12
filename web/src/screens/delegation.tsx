@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { api } from './api';
-import { Button, ErrorBox, Field } from './components';
-import type { Agent, ChildSummary, HandoffPreview } from './types';
+import { api } from '../api/api';
+import { Button, ErrorBox, Field } from '../components/components';
+import type { Agent, ChildSummary, HandoffPreview } from '../types';
 
 export function Delegation({
   runId,

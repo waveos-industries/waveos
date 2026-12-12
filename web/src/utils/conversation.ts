@@ -1,4 +1,4 @@
-import type { Event } from './types';
+import type { Event } from '../types';
 
 export function conversationPrompts(prompt: string, events: readonly Event[]): string[] {
   const marker = '\n\n---\nFollow-up:\n';

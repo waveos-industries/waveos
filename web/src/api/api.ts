@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Snapshot, Task } from './types';
+import type { Snapshot, Task } from '../types';
 
 export async function api<T>(
   path: string,

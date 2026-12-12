@@ -30,7 +30,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { api } from './api';
+import { api } from '../api/api';
 import {
   AsyncForm,
   Button,
@@ -43,13 +43,13 @@ import {
   PriorityBadge,
   StateBadge,
   toast,
-} from './components';
-import { Markdown } from './markdown';
-import { conversationEvents, conversationPrompts, followConversation } from './conversation';
+} from '../components/components';
+import { Markdown } from '../components/markdown';
+import { conversationEvents, conversationPrompts, followConversation } from '../utils/conversation';
 import { Runs } from './runs';
-import { activeStates, columns, filtered, shortTime, stateNames, usd } from './model';
-import type { Detail, Event, Evidence, Priority, Snapshot, Task } from './types';
-import { Wave, taskWave, useActivity, useNow, type ActivityEvent } from './wave';
+import { activeStates, columns, filtered, shortTime, stateNames, usd } from '../utils/model';
+import type { Detail, Event, Evidence, Priority, Snapshot, Task } from '../types';
+import { Wave, taskWave, useActivity, useNow, type ActivityEvent } from '../components/wave';
 
 const priorityWeight: Record<Priority, number> = {
   urgent: 4,

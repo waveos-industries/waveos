@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Bot, FileText, Pause, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { api, useResource } from './api';
-import { AsyncForm, Button, ConfirmDialog, ErrorBox, Field, toast } from './components';
-import { checkinSummary, idPattern, usd } from './model';
-import type { Agent, AgentInstance, InstanceDetail, MemoryNote } from './types';
+import { api, useResource } from '../api/api';
+import { AsyncForm, Button, ConfirmDialog, ErrorBox, Field, toast } from '../components/components';
+import { checkinSummary, idPattern, usd } from '../utils/model';
+import type { Agent, AgentInstance, InstanceDetail, MemoryNote } from '../types';
 
 export function Instances({ agents }: { agents: Agent[] }) {
   const { data: instances, error } = useResource<AgentInstance[]>('instances', 3000);

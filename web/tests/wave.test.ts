@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { buildWave } from '../src/wave';
+import { buildWave } from '../src/components/wave';
 
 const at = (millis: number) => new Date(millis).toISOString();
 

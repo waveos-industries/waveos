@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpRight, Bot, Cpu, Plus, Save, ShieldCheck, Trash2, Zap } from 'lucide-react';
-import { api, useResource } from './api';
+import { api, useResource } from '../api/api';
 import {
   AsyncForm,
   Button,
@@ -10,9 +10,9 @@ import {
   PageHead,
   toast,
   LineItem,
-} from './components';
-import { command, instanceAgents, references } from './model';
-import type { Agent, Model, RuntimePreset, Snapshot, Tier } from './types';
+} from '../components/components';
+import { command, instanceAgents, references } from '../utils/model';
+import type { Agent, Model, RuntimePreset, Snapshot, Tier } from '../types';
 import { Instances } from './instances';
 
 export function allAgents(data: Snapshot): Agent[] {

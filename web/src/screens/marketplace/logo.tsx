@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Package, ShieldAlert } from 'lucide-react';
-import type { TrustTier } from '../types';
+import type { TrustTier } from '../../types';
 
 export function resolveIconUrl(payload?: Record<string, unknown>): string | null {
   const raw = payload?.icon;

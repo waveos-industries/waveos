@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Check, Download, ExternalLink, Search, ShieldAlert } from 'lucide-react';
-import { api } from '../api';
-import { AsyncForm, Button, Dialog, Field } from '../components';
-import { resourceIds } from '../model';
-import type { ExtensionInputSpec, ExtensionPreview, ExtensionView, TrustTier } from '../types';
+import { api } from '../../api/api';
+import { AsyncForm, Button, Dialog, Field } from '../../components/components';
+import { resourceIds } from '../../utils/model';
+import type { ExtensionInputSpec, ExtensionPreview, ExtensionView, TrustTier } from '../../types';
 import { tierLabel } from './card';
 
 export interface PendingInstall {
