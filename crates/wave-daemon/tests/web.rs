@@ -1410,3 +1410,50 @@ async fn daily_spend_needs_a_session_and_a_start() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn lists_who_delegated_each_task() {
+    let (root, app) = app().await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let mut parent = wave_core::domain::Task::new("PARENT".into(), "parent".into(), 1000, 1000);
+    parent.verify = vec!["true".into()];
+    store.insert(&parent).await.unwrap();
+    let run = wave_core::runs::RunService::new(store.clone())
+        .start("PARENT", "first")
+        .await
+        .unwrap();
+    let child = wave_core::delegation::DelegationService::new(root.path().to_owned(), store)
+        .spawn(
+            &run.id,
+            wave_core::delegation::ChildRequest {
+                request_id: "a".into(),
+                title: "child".into(),
+                prompt: "do the part".into(),
+                verify: vec!["true".into()],
+                agent: None,
+                mode: None,
+                cost_micros: 100,
+                tokens: 100,
+            },
+        )
+        .await
+        .unwrap();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/delegations")
+                .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let data: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2_000_000).await.unwrap()).unwrap();
+    assert_eq!(
+        data,
+        serde_json::json!([{"parent_task_id": "PARENT", "child_task_id": child.task_id}])
+    );
+}

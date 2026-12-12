@@ -268,3 +268,25 @@ async fn handoff_needs_confirmation_and_never_widens_authority() {
     assert_eq!(record.status, HandoffStatus::Delivered);
     assert_eq!(record.target_session_id, Some(target.id));
 }
+
+#[tokio::test]
+async fn links_pair_each_parent_with_its_children_in_order() {
+    let (_dir, _store, service, run) = fixture().await;
+    assert!(service.links().await.unwrap().is_empty());
+    let first = service.spawn(&run, request("a", 100)).await.unwrap();
+    let second = service.spawn(&run, request("b", 100)).await.unwrap();
+    let pairs: Vec<_> = service
+        .links()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|link| (link.parent_task_id, link.child_task_id))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("PARENT".to_string(), first.task_id),
+            ("PARENT".to_string(), second.task_id),
+        ]
+    );
+}

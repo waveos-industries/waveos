@@ -75,7 +75,6 @@ export function Runs({ taskId, agents }: { taskId: string; agents: Agent[] }) {
             )}
             {index === 0 && (
               <Delegation
-                runId={run.id}
                 sessionId={run.status === 'active' ? null : (session?.id ?? null)}
                 agents={agents}
               />

@@ -457,10 +457,9 @@ export interface ConnectionStatus {
   guidance: string;
   tools: { name: string; description: string }[];
 }
-export interface ChildSummary {
-  parent_run_id: string;
-  pending: number;
-  children: { task_id: string; title: string; state: string; completed: boolean }[];
+export interface ChildLink {
+  parent_task_id: string;
+  child_task_id: string;
 }
 export interface HandoffPreview {
   digest: string;

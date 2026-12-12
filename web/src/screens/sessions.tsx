@@ -29,8 +29,10 @@ import {
   Undo2,
   Wrench,
   X,
+  Copy,
 } from 'lucide-react';
-import { api } from '../api/api';
+import { api, useResource } from '../api/api';
+import { Crew, SessionList, agentName } from './crew';
 import {
   AsyncForm,
   Button,
@@ -47,8 +49,17 @@ import {
 import { Markdown } from '../components/markdown';
 import { conversationEvents, conversationPrompts, followConversation } from '../utils/conversation';
 import { Runs } from './runs';
-import { activeStates, columns, filtered, shortTime, stateNames, usd } from '../utils/model';
-import type { Detail, Event, Evidence, Priority, Snapshot, Task } from '../types';
+import {
+  activeStates,
+  columns,
+  filtered,
+  shortTime,
+  stateNames,
+  subtasks,
+  usd,
+  shortId,
+} from '../utils/model';
+import type { ChildLink, Detail, Event, Evidence, Priority, Snapshot, Task } from '../types';
 import { Wave, taskWave, useActivity, useNow, type ActivityEvent } from '../components/wave';
 
 const priorityWeight: Record<Priority, number> = {
@@ -145,13 +156,13 @@ export function Sessions({
   const listGroups = [
     {
       id: 'attention',
-      title: 'Precisa de você',
+      title: 'Sua vez',
       tone: 'attn',
       items: tasks.filter(t => t.state === 'NeedsYou'),
     },
     {
       id: 'active',
-      title: 'Em execução',
+      title: 'Em curso',
       tone: 'brand',
       items: tasks.filter(t => activeStates.includes(t.state)),
     },
@@ -163,13 +174,13 @@ export function Sessions({
     },
     {
       id: 'planned',
-      title: 'Planejadas',
+      title: 'Na fila',
       tone: 'neutral',
       items: tasks.filter(t => t.state === 'Planned' && pendingDeps(t) === 0),
     },
     {
       id: 'done',
-      title: 'Concluídas',
+      title: 'Entregues',
       tone: 'success',
       items: tasks.filter(t => t.state === 'Done'),
     },
@@ -246,17 +257,17 @@ export function Sessions({
                 ['all', `Todas (${visibleTasks.length})`],
                 [
                   'attention',
-                  `Precisa de você (${visibleTasks.filter(t => t.state === 'NeedsYou').length})`,
+                  `Sua vez (${visibleTasks.filter(t => t.state === 'NeedsYou').length})`,
                 ],
                 [
                   'active',
-                  `Em execução (${visibleTasks.filter(t => activeStates.includes(t.state)).length})`,
+                  `Em curso (${visibleTasks.filter(t => activeStates.includes(t.state)).length})`,
                 ],
                 [
                   'blocked',
                   `Bloqueadas (${visibleTasks.filter(t => t.state === 'Planned' && pendingDeps(t) > 0).length})`,
                 ],
-                ['done', `Concluídas (${visibleTasks.filter(t => t.state === 'Done').length})`],
+                ['done', `Entregues (${visibleTasks.filter(t => t.state === 'Done').length})`],
                 ['parked', `Depois (${parkedTasks.length})`],
               ] as const
             ).map(([key, label]) => (
@@ -322,7 +333,7 @@ export function Sessions({
                     <h2>{column.title}</h2>
                     <span className="count">{items.length}</span>
                     {column.id === 'planned' && (
-                      <button aria-label="Criar tarefa planejada" onClick={create}>
+                      <button aria-label="Criar tarefa na fila" onClick={create}>
                         <Plus size={14} />
                       </button>
                     )}
@@ -378,11 +389,6 @@ export function Sessions({
       )}
     </section>
   );
-}
-
-function agentName(data: Snapshot, task: Task) {
-  if (task.agent) return data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent;
-  return task.tier === 'fast' ? 'Fast tier' : task.tier === 'deep' ? 'Deep tier' : 'Automático';
 }
 
 function TaskLine({
@@ -573,7 +579,9 @@ export function SessionDetail({
   edit,
   openFiles,
   followup,
+  open,
 }: {
+  open: (task: Task) => void;
   id: string;
   data: Snapshot;
   edit: (task: Task) => void;
@@ -592,6 +600,7 @@ export function SessionDetail({
   const [sent, setSent] = useState(0);
   const [rewindSeq, setRewindSeq] = useState<number | null>(null);
   const now = useNow();
+  const { data: links } = useResource<ChildLink[]>('delegations', 3000);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -620,6 +629,8 @@ export function SessionDetail({
   const contextUsage = [...detail.events].reverse().find(event => event.kind === 'context_usage')
     ?.payload as { used: number; size: number; percent: number } | undefined;
   const canRewind = !activeStates.includes(task.state) && task.state !== 'Canceled';
+
+  const delegated = subtasks(id, data.tasks, links ?? []);
 
   async function action(name: string) {
     setBusy(true);
@@ -720,13 +731,134 @@ export function SessionDetail({
     }
   }
 
+  const details = (
+    <>
+      <Crew data={data} task={task} delegated={delegated} open={open} />
+      <h3>Detalhes</h3>
+      <dl>
+        <dt>Estado</dt>
+        <dd>
+          <StateBadge task={task} />
+        </dd>
+        <dt>Agente</dt>
+        <dd>
+          {task.agent
+            ? (data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent)
+            : task.tier === 'fast'
+              ? 'Fast tier'
+              : task.tier === 'deep'
+                ? 'Deep tier'
+                : 'Automático'}
+        </dd>
+        <dt>Workspace</dt>
+        <dd>
+          <GitBranch size={13} />
+          {task.mode || data.config.workspace.default_mode}
+        </dd>
+        {contextUsage && (
+          <>
+            <dt>Contexto</dt>
+            <dd>
+              {contextUsage.percent}% ({contextUsage.used.toLocaleString('pt-BR')} /{' '}
+              {contextUsage.size.toLocaleString('pt-BR')})
+            </dd>
+          </>
+        )}
+        {task.forked_from && (
+          <>
+            <dt>Bifurcada de</dt>
+            <dd>{task.forked_from}</dd>
+          </>
+        )}
+        <dt>Tentativas</dt>
+        <dd>
+          {task.attempts} / {data.config.policy.max_attempts}
+        </dd>
+        <dt>Gasto registrado</dt>
+        <dd>{usd(task.spent_micros)}</dd>
+        <dt>Orçamento</dt>
+        <dd>{usd(task.cost_ceiling_micros)}</dd>
+        <dt>Tokens registrados</dt>
+        <dd>
+          {task.used_tokens.toLocaleString('pt-BR')} / {task.token_budget.toLocaleString('pt-BR')}
+        </dd>
+      </dl>
+
+      <h3>Verificação</h3>
+      <pre>{JSON.stringify(task.verify, null, 2)}</pre>
+
+      <h3>Arquivos de contexto</h3>
+      {task.adrs.length ? (
+        task.adrs.map(path => (
+          <code key={path} className="path-row">
+            {path}
+          </code>
+        ))
+      ) : (
+        <p className="muted">Nenhum arquivo selecionado</p>
+      )}
+
+      <h3>Dependências</h3>
+      {task.dependencies.length ? (
+        task.dependencies.map(depId => <code key={depId}>{depId}</code>)
+      ) : (
+        <p className="muted">Nenhuma</p>
+      )}
+
+      {task.workspace && (
+        <>
+          <h3>Diretório</h3>
+          <code className="break muted">{task.workspace}</code>
+        </>
+      )}
+
+      {(task.state === 'Planned' || task.state === 'NeedsYou') && (
+        <Button tone="danger quiet" icon={X} disabled={busy} onClick={() => void action('cancel')}>
+          Cancelar tarefa
+        </Button>
+      )}
+
+      {(task.state === 'Done' || task.state === 'Canceled') && (
+        <Button
+          tone="danger quiet"
+          icon={Trash2}
+          onClick={() => {
+            if (task.archived) {
+              void toggleArchive();
+            } else {
+              setConfirmArchive(true);
+            }
+          }}
+        >
+          {task.archived ? 'Restaurar tarefa' : 'Arquivar tarefa'}
+        </Button>
+      )}
+    </>
+  );
+
   return (
     <div className="session-detail">
+      <SessionList data={data} current={id} links={links ?? []} open={open} />
       <section className="conversation">
         <div className="session-heading">
-          <span className="mono muted">{id}</span>
-          <h1 title={task.title}>{task.title}</h1>
-          <StateBadge task={task} />
+          <div className="session-title">
+            <h1 title={task.title}>{task.title}</h1>
+            <div className="session-meta">
+              <StateBadge task={task} />
+              <button
+                type="button"
+                className="session-id mono muted"
+                title={`Copiar ${id}`}
+                aria-label={`Copiar ID ${id}`}
+                onClick={() => {
+                  void navigator.clipboard.writeText(id).then(() => toast('ID copiado', 'success'));
+                }}
+              >
+                {shortId(id)}
+                <Copy size={12} />
+              </button>
+            </div>
+          </div>
           <div className="head-actions">
             {(task.state === 'Planned' || task.state === 'NeedsYou') && (
               <Button icon={Pencil} title="Editar tarefa" onClick={() => edit(task)} />
@@ -773,7 +905,7 @@ export function SessionDetail({
           </div>
         </div>
 
-        <div className="session-wave">
+        <div className={`session-wave ${task.attempts ? '' : 'idle'}`}>
           <Wave
             values={taskWave(
               detail.events.map(event => ({ at: event.created_at, kind: event.kind })),
@@ -869,6 +1001,15 @@ export function SessionDetail({
                 )
               )}
 
+            {delegated.length > 0 && (
+              <p className="delegation-note">
+                {delegated.length === 1
+                  ? '1 subtarefa delegada'
+                  : `${delegated.length} subtarefas delegadas`}
+                . Acompanhe na tripulação.
+              </p>
+            )}
+
             {task.reason && (
               <div className={`attention-panel ${task.state === 'NeedsYou' ? '' : 'neutral'}`}>
                 <ShieldCheck size={19} />
@@ -951,6 +1092,11 @@ export function SessionDetail({
           </div>
         )}
 
+        <details className="session-drawer">
+          <summary>Tripulação e detalhes</summary>
+          <div className="inspector">{details}</div>
+        </details>
+
         {tab === 'conversation' && task.state !== 'Canceled' && (
           <div className="session-composer-wrap">
             <div className="session-composer">
@@ -1006,112 +1152,7 @@ export function SessionDetail({
         )}
       </section>
 
-      <aside className="inspector">
-        <h3>Detalhes</h3>
-        <dl>
-          <dt>Estado</dt>
-          <dd>
-            <StateBadge task={task} />
-          </dd>
-          <dt>Agente</dt>
-          <dd>
-            {task.agent
-              ? (data.agents.find(agent => agent.id === task.agent)?.name ?? task.agent)
-              : task.tier === 'fast'
-                ? 'Fast tier'
-                : task.tier === 'deep'
-                  ? 'Deep tier'
-                  : 'Automático'}
-          </dd>
-          <dt>Workspace</dt>
-          <dd>
-            <GitBranch size={13} />
-            {task.mode || data.config.workspace.default_mode}
-          </dd>
-          {contextUsage && (
-            <>
-              <dt>Contexto</dt>
-              <dd>
-                {contextUsage.percent}% ({contextUsage.used.toLocaleString('pt-BR')} /{' '}
-                {contextUsage.size.toLocaleString('pt-BR')})
-              </dd>
-            </>
-          )}
-          {task.forked_from && (
-            <>
-              <dt>Bifurcada de</dt>
-              <dd>{task.forked_from}</dd>
-            </>
-          )}
-          <dt>Tentativas</dt>
-          <dd>
-            {task.attempts} / {data.config.policy.max_attempts}
-          </dd>
-          <dt>Gasto registrado</dt>
-          <dd>{usd(task.spent_micros)}</dd>
-          <dt>Orçamento</dt>
-          <dd>{usd(task.cost_ceiling_micros)}</dd>
-          <dt>Tokens registrados</dt>
-          <dd>
-            {task.used_tokens.toLocaleString('pt-BR')} / {task.token_budget.toLocaleString('pt-BR')}
-          </dd>
-        </dl>
-
-        <h3>Verificação</h3>
-        <pre>{JSON.stringify(task.verify, null, 2)}</pre>
-
-        <h3>Arquivos de contexto</h3>
-        {task.adrs.length ? (
-          task.adrs.map(path => (
-            <code key={path} className="path-row">
-              {path}
-            </code>
-          ))
-        ) : (
-          <p className="muted">Nenhum arquivo selecionado</p>
-        )}
-
-        <h3>Dependências</h3>
-        {task.dependencies.length ? (
-          task.dependencies.map(depId => <code key={depId}>{depId}</code>)
-        ) : (
-          <p className="muted">Nenhuma</p>
-        )}
-
-        {task.workspace && (
-          <>
-            <h3>Diretório</h3>
-            <code className="break muted">{task.workspace}</code>
-          </>
-        )}
-
-        {(task.state === 'Planned' || task.state === 'NeedsYou') && (
-          <Button
-            tone="danger quiet"
-            icon={X}
-            disabled={busy}
-            onClick={() => void action('cancel')}
-          >
-            Cancelar tarefa
-          </Button>
-        )}
-
-        {(task.state === 'Done' || task.state === 'Canceled') && (
-          <Button
-            tone="danger quiet"
-            icon={Trash2}
-            onClick={() => {
-              if (task.archived) {
-                void toggleArchive();
-              } else {
-                setConfirmArchive(true);
-              }
-            }}
-          >
-            {task.archived ? 'Restaurar tarefa' : 'Arquivar tarefa'}
-          </Button>
-        )}
-      </aside>
+      <aside className="inspector">{details}</aside>
 
       {approve && (
         <Dialog title="Revisar e aprovar" onClose={() => setApprove(false)}>

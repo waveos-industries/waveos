@@ -1,20 +1,65 @@
-import type { RunOutcome, Task, TaskState } from '../types';
+import type { Agent, AgentInstance, ChildLink, RunOutcome, Task, TaskState } from '../types';
 export const activeStates: TaskState[] = ['Slicing', 'Routing', 'InProgress', 'Verifying'];
 export const stateNames: Record<TaskState, string> = {
-  Planned: 'Planejada',
+  Planned: 'Na fila',
   Slicing: 'Preparando contexto',
   Routing: 'Selecionando agente',
-  InProgress: 'Em execução',
+  InProgress: 'Em curso',
   Verifying: 'Verificando',
-  NeedsYou: 'Precisa de você',
-  Done: 'Concluída',
+  NeedsYou: 'Sua vez',
+  Done: 'Entregue',
   Canceled: 'Cancelada',
 };
+export type AgentState = 'working' | 'needs' | 'resting' | 'paused';
+export function agentWork(agent: Agent, all: Task[]) {
+  const tasks = all.filter(task => !task.archived && (task.agent || task.tier) === agent.id);
+  const current =
+    tasks.find(task => task.state === 'NeedsYou') ??
+    tasks.find(task => activeStates.includes(task.state));
+  return { tasks, current };
+}
+export function agentState(agent: Agent, all: Task[], paused = false): AgentState {
+  const { current } = agentWork(agent, all);
+  if (current) return current.state === 'NeedsYou' ? 'needs' : 'working';
+  return paused ? 'paused' : 'resting';
+}
+export function isPaused(agentId: string, instances: AgentInstance[]) {
+  const own = instances.filter(instance => instance.agent_id === agentId);
+  return own.length > 0 && own.every(instance => !instance.enabled);
+}
+export function taskAvatarState(task: Task): AgentState {
+  if (task.state === 'NeedsYou') return 'needs';
+  return activeStates.includes(task.state) ? 'working' : 'resting';
+}
+export function subtasks(parent: string, tasks: Task[], links: ChildLink[]) {
+  return links
+    .filter(link => link.parent_task_id === parent)
+    .flatMap(link => tasks.filter(task => task.id === link.child_task_id));
+}
+export function sessionTree(tasks: Task[], links: ChildLink[], open?: string) {
+  const visible = tasks.filter(
+    task => task.id === open || (!task.archived && !task.parked && task.state !== 'Canceled')
+  );
+  const others = visible.filter(task => task.state !== 'NeedsYou');
+  const childIds = new Set(
+    links
+      .filter(link => visible.some(task => task.id === link.parent_task_id))
+      .map(link => link.child_task_id)
+  );
+  const walk = (task: Task, depth: number): { task: Task; depth: number }[] => [
+    { task, depth },
+    ...subtasks(task.id, others, links).flatMap(child => walk(child, depth + 1)),
+  ];
+  return {
+    needs: visible.filter(task => task.state === 'NeedsYou').flatMap(task => walk(task, 0)),
+    rest: others.filter(task => !childIds.has(task.id)).flatMap(task => walk(task, 0)),
+  };
+}
 export const columns = [
-  { id: 'attention', title: 'Precisa de você', states: ['NeedsYou'], color: 'amber' },
-  { id: 'working', title: 'Em execução', states: activeStates, color: 'blue' },
-  { id: 'planned', title: 'Planejadas', states: ['Planned'], color: 'neutral' },
-  { id: 'done', title: 'Concluídas', states: ['Done'], color: 'green' },
+  { id: 'attention', title: 'Sua vez', states: ['NeedsYou'], color: 'amber' },
+  { id: 'working', title: 'Em curso', states: activeStates, color: 'blue' },
+  { id: 'planned', title: 'Na fila', states: ['Planned'], color: 'neutral' },
+  { id: 'done', title: 'Entregues', states: ['Done'], color: 'green' },
   { id: 'canceled', title: 'Canceladas', states: ['Canceled'], color: 'neutral' },
 ] as const;
 export const usd = (micros: number) =>
@@ -73,7 +118,7 @@ export function loopStatus(run: {
   outcome: keyof typeof loopOutcomes | null;
 }): string {
   if (run.outcome) return loopOutcomes[run.outcome];
-  return run.status === 'waiting' ? 'Aguardando você' : 'Em execução';
+  return run.status === 'waiting' ? 'Aguardando você' : 'Em curso';
 }
 export const connectionState = (state: string) =>
   (
@@ -194,4 +239,8 @@ export function blockedNotice(frame: string): string | null {
 
 export function terminalPath(task: string): string {
   return task ? `/api/terminal/pty?task=${encodeURIComponent(task)}` : '/api/terminal/pty';
+}
+
+export function shortId(id: string) {
+  return id.length > 18 ? `${id.slice(0, 10)}…${id.slice(-4)}` : id;
 }

@@ -259,6 +259,10 @@ cargo build --workspace --release --locked
 
 `bun run build` writes the embedded assets to `crates/wave-daemon/assets`; rebuild the Rust workspace afterward so the binary serves the updated UI.
 
+## Inspiration
+
+WaveOS is inspired by [CompozyOS](https://compozy.com). It is an independent implementation in Rust and is not affiliated with Compozy.
+
 ## License
 
 MIT

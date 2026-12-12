@@ -66,8 +66,8 @@ export function Dashboard({
       : time.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   });
   const summary = [
-    plural(attention.length, 'precisa de você', 'precisam de você'),
-    `${active.length} em execução`,
+    `${attention.length} na sua vez`,
+    `${active.length} em curso`,
     plural(done.length, 'verificada', 'verificadas'),
   ].join(', ');
 
@@ -199,7 +199,7 @@ function Attention({
   const minutes = last ? Math.max(0, Math.round((now - eventTime(last.at)) / 60_000)) : null;
   return (
     <section className={task ? 'needs' : ''}>
-      <h2>Precisa de você</h2>
+      <h2>Sua vez</h2>
       {task ? (
         <>
           <code className="command-box">

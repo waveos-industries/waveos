@@ -66,6 +66,12 @@ pub struct ChildSummary {
     pub notifications: Vec<ChildNotification>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChildLink {
+    pub parent_task_id: String,
+    pub child_task_id: String,
+}
+
 #[derive(Clone)]
 pub struct DelegationService {
     root: PathBuf,
@@ -355,6 +361,23 @@ impl DelegationService {
             children,
             notifications,
         })
+    }
+
+    pub async fn links(&self) -> Result<Vec<ChildLink>> {
+        sqlx::query(
+            "SELECT parent_task_id, child_task_id FROM run_relations \
+             ORDER BY parent_task_id, ordinal",
+        )
+        .fetch_all(self.store.reader())
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(ChildLink {
+                parent_task_id: row.try_get("parent_task_id")?,
+                child_task_id: row.try_get("child_task_id")?,
+            })
+        })
+        .collect()
     }
 
     pub async fn cancel(&self, parent_run_id: &str) -> Result<ChildSummary> {
