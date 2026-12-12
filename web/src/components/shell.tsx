@@ -5,7 +5,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal as Xterm, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { Button } from './components';
-import { blockedNotice, terminalPath } from './model';
+import { blockedNotice, terminalPath } from '../utils/model';
 
 interface View {
   state: 'connecting' | 'open' | 'closed';

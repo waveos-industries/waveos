@@ -1,9 +1,18 @@
 import { useState } from 'react';
 import { Cable, Plus, Save } from 'lucide-react';
-import { api, useResource } from './api';
-import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, Loading, PageHead } from './components';
-import { connectionState, references, idPattern } from './model';
-import type { Connection, ConnectionStatus, Snapshot } from './types';
+import { api, useResource } from '../api/api';
+import {
+  AsyncForm,
+  Button,
+  Dialog,
+  Empty,
+  ErrorBox,
+  Field,
+  Loading,
+  PageHead,
+} from '../components/components';
+import { connectionState, references, idPattern } from '../utils/model';
+import type { Connection, ConnectionStatus, Snapshot } from '../types';
 
 export function Connections({ data }: { data: Snapshot }) {
   const { data: index, error } = useResource<{ connections: Connection[] }>('connections', 3000);

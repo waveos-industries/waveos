@@ -1,9 +1,18 @@
 import { useState } from 'react';
 import { Play, Plus, Repeat, Save } from 'lucide-react';
-import { api, useResource } from './api';
-import { AsyncForm, Button, Dialog, Empty, ErrorBox, Field, Loading, PageHead } from './components';
-import { command, loopStatus, usd } from './model';
-import type { LoopDetail, LoopIndex, LoopRevision, Snapshot } from './types';
+import { api, useResource } from '../api/api';
+import {
+  AsyncForm,
+  Button,
+  Dialog,
+  Empty,
+  ErrorBox,
+  Field,
+  Loading,
+  PageHead,
+} from '../components/components';
+import { command, loopStatus, usd } from '../utils/model';
+import type { LoopDetail, LoopIndex, LoopRevision, Snapshot } from '../types';
 
 const stepNames = { implement: 'Implementação', verify: 'Verificação', review: 'Revisão' };
 

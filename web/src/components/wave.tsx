@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useResource } from './api';
-import { eventTime } from './model';
-import type { TaskState } from './types';
+import { useResource } from '../api/api';
+import { eventTime } from '../utils/model';
+import type { TaskState } from '../types';
 
 export interface ActivityEvent {
   at: string;

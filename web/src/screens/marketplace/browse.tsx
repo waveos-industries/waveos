@@ -1,5 +1,5 @@
 import { ArrowRight, Search, Store } from 'lucide-react';
-import { Button, Empty } from '../components';
+import { Button, Empty } from '../../components/components';
 import type {
   BrowsePage,
   CatalogEntry,
@@ -7,7 +7,7 @@ import type {
   MarketplaceSource,
   OAuthStatus,
   SectionsResponse,
-} from '../types';
+} from '../../types';
 import { EntryCard, categoryLabel } from './card';
 
 const CATEGORIES = [

@@ -12,7 +12,7 @@ import {
   instanceAgents,
   spendSeries,
   eventTime,
-} from '../src/model';
+} from '../src/utils/model';
 import type { Task } from '../src/types';
 
 describe('host-controlled task inputs', () => {

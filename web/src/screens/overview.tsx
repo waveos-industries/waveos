@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { api } from './api';
-import { ErrorBox, Loading, PageHead } from './components';
-import { follow, type Overview, type Projection } from './client';
-import { statusSummary } from './model';
+import { api } from '../api/api';
+import { ErrorBox, Loading, PageHead } from '../components/components';
+import { follow, type Overview, type Projection } from '../api/client';
+import { statusSummary } from '../utils/model';
 
 export function Operations({ profile }: { profile: string }) {
   const [state, setState] = useState<{

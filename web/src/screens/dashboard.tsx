@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { ArrowRight, ArrowUpRight, Bot, FolderGit2, Plus, ShieldCheck } from 'lucide-react';
-import { useResource } from './api';
-import { Button, PageHead, StateBadge } from './components';
-import { activeStates, eventTime, usd } from './model';
-import type { Detail, Evidence, Snapshot, Task, View } from './types';
-import { Wave, buildWave, useActivity, useNow, type ActivityEvent } from './wave';
+import { useResource } from '../api/api';
+import { Button, PageHead, StateBadge } from '../components/components';
+import { activeStates, eventTime, usd } from '../utils/model';
+import type { Detail, Evidence, Snapshot, Task, View } from '../types';
+import { Wave, buildWave, useActivity, useNow, type ActivityEvent } from '../components/wave';
 
 const BUCKETS = 40;
 const DAY = 86_400_000;

@@ -9,8 +9,8 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { stateNames } from './model';
-import type { Priority, Task } from './types';
+import { stateNames } from '../utils/model';
+import type { Priority, Task } from '../types';
 
 const priorityLabels: Record<Priority, string> = {
   low: 'Baixa',

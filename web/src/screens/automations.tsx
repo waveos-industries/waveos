@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Clock3, Plus, Save, Timer, Trash2 } from 'lucide-react';
-import { api, useResource } from './api';
+import { api, useResource } from '../api/api';
 import {
   AsyncForm,
   Button,
@@ -11,10 +11,10 @@ import {
   Field,
   PageHead,
   toast,
-} from './components';
-import { firingSummary, usd } from './model';
-import { buildWave, useNow, Wave } from './wave';
-import type { Schedule, ScheduleHistory, Snapshot } from './types';
+} from '../components/components';
+import { firingSummary, usd } from '../utils/model';
+import { buildWave, useNow, Wave } from '../components/wave';
+import type { Schedule, ScheduleHistory, Snapshot } from '../types';
 
 function countLabel(schedules: Schedule[]): string {
   const active = schedules.filter(item => item.enabled).length;

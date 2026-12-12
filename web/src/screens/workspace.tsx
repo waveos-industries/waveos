@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, useResource } from './api';
+import { api, useResource } from '../api/api';
 import {
   AsyncForm,
   Button,
@@ -31,11 +31,11 @@ import {
   SectionHead,
   StateBadge,
   toast,
-} from './components';
-import { highlightLine } from './highlight';
-import { Shell } from './shell';
-import { activeStates } from './model';
-import type { Snapshot, Task } from './types';
+} from '../components/components';
+import { highlightLine } from '../utils/highlight';
+import { Shell } from '../components/shell';
+import { activeStates } from '../utils/model';
+import type { Snapshot, Task } from '../types';
 
 interface TreeNode {
   name: string;

@@ -8,9 +8,9 @@ import {
   Trash2,
   Unlink,
 } from 'lucide-react';
-import { Button, Dialog, ErrorBox } from '../components';
-import { resourceIds } from '../model';
-import type { CatalogEntry, ExtensionProbeResult, ExtensionView, OAuthStatus } from '../types';
+import { Button, Dialog, ErrorBox } from '../../components/components';
+import { resourceIds } from '../../utils/model';
+import type { CatalogEntry, ExtensionProbeResult, ExtensionView, OAuthStatus } from '../../types';
 import { categoryLabel, tierLabel } from './card';
 import { MarketplaceLogo, resolveIconUrl } from './logo';
 

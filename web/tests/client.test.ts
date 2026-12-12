@@ -6,8 +6,8 @@ import {
   parseEnvelope,
   parseOverview,
   type EventSourceLike,
-} from '../src/client';
-import { statusSummary } from '../src/model';
+} from '../src/api/client';
+import { statusSummary } from '../src/utils/model';
 
 class FakeSource implements EventSourceLike {
   closed = false;

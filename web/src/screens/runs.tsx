@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { History } from 'lucide-react';
-import { api, useResource } from './api';
-import { Button, Empty, ErrorBox, Loading } from './components';
-import { clockTime, runOutcome, usd } from './model';
-import type { Agent, RunHistory, TurnPage } from './types';
+import { api, useResource } from '../api/api';
+import { Button, Empty, ErrorBox, Loading } from '../components/components';
+import { clockTime, runOutcome, usd } from '../utils/model';
+import type { Agent, RunHistory, TurnPage } from '../types';
 import { Delegation } from './delegation';
 
 export function Runs({ taskId, agents }: { taskId: string; agents: Agent[] }) {

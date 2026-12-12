@@ -15,11 +15,19 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { api, useResource } from './api';
-import { AsyncForm, Button, Dialog, ErrorBox, Field, PageHead, toast } from './components';
-import { spendSeries, usd, type DaySpend } from './model';
-import { useNow } from './wave';
-import type { Snapshot, Task } from './types';
+import { api, useResource } from '../api/api';
+import {
+  AsyncForm,
+  Button,
+  Dialog,
+  ErrorBox,
+  Field,
+  PageHead,
+  toast,
+} from '../components/components';
+import { spendSeries, usd, type DaySpend } from '../utils/model';
+import { useNow } from '../components/wave';
+import type { Snapshot, Task } from '../types';
 
 export function Settings({ data }: { data: Snapshot }) {
   const [section, setSection] = useState<'general' | 'profiles' | 'mcp' | 'marketplace'>('general');

@@ -1,4 +1,4 @@
-import type { RunOutcome, Task, TaskState } from './types';
+import type { RunOutcome, Task, TaskState } from '../types';
 export const activeStates: TaskState[] = ['Slicing', 'Routing', 'InProgress', 'Verifying'];
 export const stateNames: Record<TaskState, string> = {
   Planned: 'Planejada',

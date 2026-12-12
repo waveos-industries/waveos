@@ -1,7 +1,7 @@
-import { api } from './api';
+import { api } from '../api/api';
 import { AsyncForm, Dialog, Field } from './components';
-import { command } from './model';
-import type { Snapshot, Task } from './types';
+import { command } from '../utils/model';
+import type { Snapshot, Task } from '../types';
 
 export function TaskForm({
   data,
