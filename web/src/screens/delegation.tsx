@@ -1,18 +1,9 @@
 import { useState } from 'react';
 import { api } from '../api/api';
 import { Button, ErrorBox, Field } from '../components/components';
-import type { Agent, ChildSummary, HandoffPreview } from '../types';
+import type { Agent, HandoffPreview } from '../types';
 
-export function Delegation({
-  runId,
-  sessionId,
-  agents,
-}: {
-  runId: string;
-  sessionId: string | null;
-  agents: Agent[];
-}) {
-  const [children, setChildren] = useState<ChildSummary | null>(null);
+export function Delegation({ sessionId, agents }: { sessionId: string | null; agents: Agent[] }) {
   const [preview, setPreview] = useState<HandoffPreview | null>(null);
   const [agent, setAgent] = useState(agents[0]?.id ?? '');
   const [message, setMessage] = useState<string | null>(null);
@@ -28,41 +19,6 @@ export function Delegation({
   return (
     <div>
       <ErrorBox message={error} />
-      <Button
-        onClick={() =>
-          void act(async () => setChildren(await api<ChildSummary>(`runs/${runId}/children`)))
-        }
-      >
-        Subtarefas delegadas
-      </Button>
-      {children &&
-        (children.children.length ? (
-          <>
-            <ul>
-              {children.children.map(child => (
-                <li key={child.task_id}>
-                  {child.title} · {child.state}
-                  {child.completed ? '' : ' · pendente'}
-                </li>
-              ))}
-            </ul>
-            {children.pending > 0 && (
-              <Button
-                tone="danger quiet"
-                onClick={() => {
-                  if (window.confirm('Cancelar as subtarefas e impedir novas delegações?'))
-                    void act(async () =>
-                      setChildren(await api<ChildSummary>(`runs/${runId}/children/cancel`, 'POST'))
-                    );
-                }}
-              >
-                Cancelar subtarefas
-              </Button>
-            )}
-          </>
-        ) : (
-          <p className="muted">Nenhuma subtarefa.</p>
-        ))}
       {sessionId && agents.length > 0 && (
         <>
           <Field label="Transferir para o agente">

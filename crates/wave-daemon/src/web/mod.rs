@@ -510,6 +510,7 @@ fn routes(app: Shared) -> Router {
             get(delegation::join).post(delegation::spawn),
         )
         .route("/api/runs/{id}/children/cancel", post(delegation::cancel))
+        .route("/api/delegations", get(delegation::links))
         .route("/api/sessions/{id}/handoff", post(delegation::prepare))
         .route("/api/handoffs/{id}/confirm", post(delegation::confirm))
         .route("/api/instances", get(instances::list).put(instances::put))

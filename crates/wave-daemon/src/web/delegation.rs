@@ -41,6 +41,11 @@ pub(super) async fn join(
     redacted(&app, summary).await
 }
 
+pub(super) async fn links(State(app): State<Shared>) -> ApiResult<Json<Value>> {
+    let links = delegation(&app).links().await?;
+    redacted(&app, links).await
+}
+
 pub(super) async fn cancel(
     State(app): State<Shared>,
     Path(id): Path<String>,

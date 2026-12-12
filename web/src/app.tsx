@@ -9,6 +9,7 @@ import {
   GitBranch,
   Home,
   ListTodo,
+  Menu,
   MessageSquare,
   Moon,
   PanelLeftClose,
@@ -63,6 +64,18 @@ const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] 
   { id: 'budget', title: 'Uso e orçamento', icon: CircleDollarSign },
   { id: 'settings', title: 'Configurações', icon: Settings2 },
 ];
+
+const navGroups: { label: string; views: View[] }[] = [
+  { label: 'Trabalho', views: ['home', 'sessions', 'tasks', 'automations'] },
+  { label: 'Agentes', views: ['agents', 'marketplace'] },
+  { label: 'Projeto', views: ['worktrees', 'files', 'terminal', 'budget'] },
+];
+
+const accents = [
+  ['orange', 'Laranja Coral', '#f96324'],
+  ['emerald', 'Verde Esmeralda', '#10b981'],
+  ['teal', 'Verde-Água (Teal)', '#14b8a6'],
+] as const;
 
 const firstTab: Tab = { key: 'home', view: 'home', title: 'Visão geral' };
 
@@ -126,7 +139,12 @@ export function App() {
   const [editing, setEditing] = useState<Task | null>(null);
   const [planning, setPlanning] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
-  const [railExpanded, setRailExpanded] = useState(false);
+  const [railExpanded, setRailExpanded] = useState(
+    () => localStorage.getItem('waveos.sidebar') !== 'collapsed'
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [peek, setPeek] = useState<false | 'open' | 'closing'>(false);
+  const peekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [theme, setTheme] = useState(() =>
     localStorage.getItem('waveos.theme') === 'light' ? 'light' : 'dark'
   );
@@ -145,6 +163,10 @@ export function App() {
     document.documentElement.dataset.accent = accent;
     localStorage.setItem('waveos.accent', accent);
   }, [accent]);
+
+  useEffect(() => {
+    localStorage.setItem('waveos.sidebar', railExpanded ? 'expanded' : 'collapsed');
+  }, [railExpanded]);
 
   useEffect(() => {
     localStorage.setItem('waveos.layout', JSON.stringify(layout));
@@ -198,7 +220,19 @@ export function App() {
     };
   }, [draggingSplit]);
 
+  function openPeek() {
+    clearTimeout(peekTimer.current);
+    setPeek('open');
+  }
+
+  function closePeek() {
+    if (peek !== 'open') return;
+    setPeek('closing');
+    peekTimer.current = setTimeout(() => setPeek(false), 220);
+  }
+
   function addTab(tab: Tab) {
+    setMenuOpen(false);
     setLayout(previous => ({
       ...previous,
       active: tab.key,
@@ -217,6 +251,19 @@ export function App() {
     upsert(task);
     addTab({ key: `task:${task.id}`, view: 'sessions', task: task.id, title: task.title });
     setPalette(false);
+  }
+
+  function switchSession(from: string, task: Task) {
+    const key = `task:${task.id}`;
+    const tab: Tab = { key, view: 'sessions', task: task.id, title: task.title };
+    upsert(task);
+    setLayout(previous => ({
+      ...previous,
+      active: key,
+      tabs: previous.tabs.some(item => item.key === key)
+        ? previous.tabs
+        : previous.tabs.map(item => (item.key === `task:${from}` ? tab : item)),
+    }));
   }
 
   function files(task?: Task) {
@@ -300,6 +347,36 @@ export function App() {
     ? Math.min(paletteIndex, paletteActions.length - 1)
     : 0;
 
+  function navButton(id: View) {
+    const view = views.find(item => item.id === id);
+    if (!view) return null;
+    return (
+      <button
+        className={`dock-item ${active.view === view.id ? 'active' : ''}`}
+        key={view.id}
+        aria-label={view.title}
+        aria-current={active.view === view.id ? 'page' : undefined}
+        onClick={() => navigate(view.id)}
+      >
+        <view.icon size={17} strokeWidth={1.6} />
+        <span className="dock-label">{view.title}</span>
+        <span className="dock-tip" aria-hidden="true">
+          {view.title}
+        </span>
+        {view.id === 'sessions' && needs > 0 && (
+          <span className="dock-count">{needs > 9 ? '9+' : needs}</span>
+        )}
+      </button>
+    );
+  }
+
+  function openPalette() {
+    setSearch('');
+    setPaletteIndex(0);
+    setPalette(true);
+    setMenuOpen(false);
+  }
+
   function surface(tab: Tab) {
     if (!data) {
       return (
@@ -321,6 +398,7 @@ export function App() {
           key={task.id}
           data={data}
           edit={setEditing}
+          open={next => switchSession(task.id, next)}
           openFiles={files}
           followup={next => {
             setEditing(null);
@@ -371,13 +449,22 @@ export function App() {
 
   return (
     <div
-      className={`shell ${railExpanded ? 'rail-expanded' : ''} ${draggingSplit ? 'resizing-split' : ''}`}
+      className={`shell ${railExpanded || peek ? 'rail-expanded' : ''} ${peek && !railExpanded ? 'peek' : ''} ${peek === 'closing' ? 'peek-closing' : ''} ${menuOpen ? 'menu-open' : ''} ${draggingSplit ? 'resizing-split' : ''}`}
     >
       <a href="#workspace" className="skip-link">
         Ir para o conteúdo
       </a>
 
       <header className="menubar">
+        <button
+          type="button"
+          className="icon-button menu-toggle"
+          aria-label="Abrir navegação"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(true)}
+        >
+          <Menu size={18} />
+        </button>
         <button className="brand" onClick={() => navigate('home')} aria-label="WaveOS · início">
           <span className="brand-mark">
             <Waves size={19} strokeWidth={2} />
@@ -417,27 +504,20 @@ export function App() {
         <nav className="app-menus" aria-label="Menus do aplicativo">
           <button onClick={() => setCreating(true)}>Nova tarefa</button>
           <button onClick={() => setPlanning(true)}>Planejar</button>
-          <button onClick={() => navigate('settings')}>Configurações</button>
         </nav>
         <span className="spacer" />
         <span className={`live-state ${connected ? 'online' : ''}`}>
           <i />
           {connected
             ? running > 0
-              ? `${running} em execução`
+              ? `${running} em curso`
               : 'Conectado'
             : data
               ? 'Reconectando…'
               : 'Conectando…'}
         </span>
         <div className="accent-switcher" role="group" aria-label="Cor de identidade">
-          {(
-            [
-              ['orange', 'Laranja Coral', '#f96324'],
-              ['emerald', 'Verde Esmeralda', '#10b981'],
-              ['teal', 'Verde-Água (Teal)', '#14b8a6'],
-            ] as const
-          ).map(([id, label, color]) => (
+          {accents.map(([id, label, color]) => (
             <button
               key={id}
               type="button"
@@ -460,69 +540,71 @@ export function App() {
           {needs > 0 && <span>{needs}</span>}
         </button>
         <button
+          type="button"
+          className="icon-button"
+          aria-label={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
+          title={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
+          onClick={() => setTheme(previous => (previous === 'dark' ? 'light' : 'dark'))}
+        >
+          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
+        <button
+          type="button"
           className="command-button"
-          onClick={() => {
-            setSearch('');
-            setPaletteIndex(0);
-            setPalette(true);
-          }}
+          onClick={openPalette}
           aria-label="Buscar comandos e tarefas"
         >
           <Search size={15} />
           <kbd>⌘ K</kbd>
         </button>
       </header>
+      {menuOpen && (
+        <button
+          type="button"
+          className="menu-backdrop"
+          aria-label="Fechar navegação"
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
 
-      <aside className="dock">
-        <div className="dock-primary">
-          {views
-            .filter(view => view.id !== 'settings')
-            .map(view => (
-              <button
-                className={`dock-item ${active.view === view.id ? 'active' : ''}`}
-                key={view.id}
-                aria-label={view.title}
-                aria-current={active.view === view.id ? 'page' : undefined}
-                title={view.title}
-                onClick={() => navigate(view.id)}
-              >
-                <view.icon size={19} strokeWidth={1.6} />
-                {railExpanded && <span>{view.title}</span>}
-                {view.id === 'sessions' && needs > 0 && (
-                  <span className="dock-count">{needs > 9 ? '9+' : needs}</span>
-                )}
-              </button>
-            ))}
-        </div>
-        <div className="dock-bottom">
+      <aside
+        className="dock"
+        onKeyDown={event => {
+          if (event.key !== 'Escape') return;
+          setMenuOpen(false);
+          closePeek();
+        }}
+        onPointerEnter={() => {
+          if (peek === 'closing') openPeek();
+        }}
+        onPointerLeave={closePeek}
+      >
+        <div className="dock-head">
           <button
-            className="dock-item"
-            aria-label={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-            title={theme === 'dark' ? 'Usar tema claro' : 'Usar tema escuro'}
-            onClick={() => setTheme(previous => (previous === 'dark' ? 'light' : 'dark'))}
-          >
-            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-            {railExpanded && <span>{theme === 'dark' ? 'Tema claro' : 'Tema escuro'}</span>}
-          </button>
-          <button
-            className={`dock-item ${active.view === 'settings' ? 'active' : ''}`}
-            aria-label="Configurações"
-            title="Configurações"
-            onClick={() => navigate('settings')}
-          >
-            <Settings2 size={19} />
-            {railExpanded && <span>Configurações</span>}
-          </button>
-          <button
-            className="dock-item"
+            type="button"
+            className="icon-button dock-collapse"
             aria-label={railExpanded ? 'Recolher navegação' : 'Expandir navegação'}
-            title={railExpanded ? 'Recolher navegação' : 'Expandir navegação'}
-            onClick={() => setRailExpanded(previous => !previous)}
+            onPointerEnter={event => {
+              if (!railExpanded && event.pointerType === 'mouse') openPeek();
+            }}
+            onClick={() => {
+              clearTimeout(peekTimer.current);
+              setPeek(false);
+              setRailExpanded(previous => !previous);
+            }}
           >
-            {railExpanded ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
-            {railExpanded && <span>Recolher</span>}
+            {railExpanded ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
           </button>
         </div>
+        <nav className="dock-primary" aria-label="Navegação principal">
+          {navGroups.map(group => (
+            <div className="dock-group" key={group.label}>
+              <p className="dock-caption dock-label">{group.label}</p>
+              {group.views.map(navButton)}
+            </div>
+          ))}
+        </nav>
+        <div className="dock-bottom">{navButton('settings')}</div>
       </aside>
 
       <main className="desktop" id="workspace">

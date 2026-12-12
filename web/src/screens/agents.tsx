@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowUpRight, Bot, Cpu, Plus, Save, ShieldCheck, Trash2, Zap } from 'lucide-react';
+import { ArrowUpRight, Cpu, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
 import { api, useResource } from '../api/api';
 import {
   AsyncForm,
@@ -11,8 +11,27 @@ import {
   toast,
   LineItem,
 } from '../components/components';
-import { command, instanceAgents, references } from '../utils/model';
-import type { Agent, Model, RuntimePreset, Snapshot, Tier } from '../types';
+import { Avatar } from '../components/avatar';
+import { Wave, buildWave, useActivity, useNow, type Activity } from '../components/wave';
+import {
+  agentState,
+  agentWork,
+  command,
+  instanceAgents,
+  isPaused,
+  references,
+  type AgentState,
+} from '../utils/model';
+import type {
+  Agent,
+  AgentInstance,
+  Model,
+  RuntimePreset,
+  Snapshot,
+  Task,
+  TaskState,
+  Tier,
+} from '../types';
 import { Instances } from './instances';
 
 export function allAgents(data: Snapshot): Agent[] {
@@ -46,9 +65,77 @@ export function ready(model: Model) {
       );
 }
 
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+const BUCKETS = 28;
+const waveStates: Record<AgentState, TaskState> = {
+  working: 'InProgress',
+  needs: 'NeedsYou',
+  resting: 'Canceled',
+  paused: 'Canceled',
+};
+
+function AgentCard({
+  agent,
+  tasks,
+  paused,
+  activity,
+  now,
+  edit,
+}: {
+  agent: Agent;
+  tasks: Task[];
+  paused: boolean;
+  activity: Activity;
+  now: number;
+  edit: () => void;
+}) {
+  const work = agentWork(agent, tasks);
+  const state = agentState(agent, tasks, paused);
+  const points = work.tasks.flatMap(task => (activity[task.id] ?? []).map(event => event.at));
+  const doing = work.current
+    ? `${state === 'needs' ? 'Sua vez' : 'Em curso'}: ${work.current.title}`
+    : state === 'paused'
+      ? 'Pausado'
+      : 'Descansando';
+  return (
+    <button className="agent-card" onClick={edit}>
+      <div className="agent-card-top">
+        <Avatar id={agent.id} state={state} size={48} />
+        <div className="agent-title">
+          <h2>{agent.name}</h2>
+          <span className={`agent-doing agent-doing-${state}`}>{doing}</span>
+        </div>
+        <ArrowUpRight size={14} />
+      </div>
+      <p>{agent.description || 'Agente personalizado para suas tarefas.'}</p>
+      <div className="agent-model">
+        <Cpu size={14} />
+        <span>
+          {agent.model.name ||
+            (agent.model.transport === 'acp' ? 'Modelo padrão do agente' : 'Modelo não definido')}
+        </span>
+        <span className={`connection-pill ${ready(agent.model) ? 'configured' : ''}`}>
+          <i />
+          {ready(agent.model) ? 'Configurado' : 'Configurar'}
+        </span>
+      </div>
+      <footer>
+        <span>{agent.model.transport === 'acp' ? 'CLI · ACP' : 'API · HTTP'}</span>
+        <span>{agent.tier === 'fast' ? 'Fast tier' : 'Deep tier'}</span>
+        {agent.revision && <span>Revisão {agent.revision}</span>}
+      </footer>
+      <Wave values={buildWave(points, now - WEEK, now, BUCKETS)} state={waveStates[state]} />
+    </button>
+  );
+}
+
 export function Agents({ data, openSettings }: { data: Snapshot; openSettings: () => void }) {
   const [editing, setEditing] = useState<Agent | null>(null);
   const agents = allAgents(data);
+  const [since] = useState(() => new Date(Date.now() - WEEK).toISOString());
+  const activity = useActivity(since);
+  const now = useNow();
+  const { data: instances } = useResource<AgentInstance[]>('instances', 3000);
 
   return (
     <div className="page-content">
@@ -71,38 +158,15 @@ export function Agents({ data, openSettings }: { data: Snapshot; openSettings: (
       </PageHead>
       <div className="agent-grid">
         {agents.map(agent => (
-          <button className="agent-card" key={agent.id} onClick={() => setEditing(agent)}>
-            <div className="agent-card-top">
-              <span className={`agent-face ${agent.tier === 'fast' ? 'purple' : 'brand'}`}>
-                {agent.tier === 'fast' ? (
-                  <Zap size={24} strokeWidth={1.6} />
-                ) : (
-                  <Bot size={24} strokeWidth={1.6} />
-                )}
-              </span>
-              <span className={`connection-pill ${ready(agent.model) ? 'configured' : ''}`}>
-                <i />
-                {ready(agent.model) ? 'Configurado' : 'Configurar'}
-              </span>
-              <ArrowUpRight size={14} />
-            </div>
-            <h2>{agent.name}</h2>
-            <p>{agent.description || 'Agente personalizado para suas tarefas.'}</p>
-            <div className="agent-model">
-              <Cpu size={14} />
-              <span>
-                {agent.model.name ||
-                  (agent.model.transport === 'acp'
-                    ? 'Modelo padrão do agente'
-                    : 'Modelo não definido')}
-              </span>
-            </div>
-            <footer>
-              <span>{agent.model.transport === 'acp' ? 'CLI · ACP' : 'API · HTTP'}</span>
-              <span>{agent.tier === 'fast' ? 'Fast tier' : 'Deep tier'}</span>
-              {agent.revision && <span>Revisão {agent.revision}</span>}
-            </footer>
-          </button>
+          <AgentCard
+            key={agent.id}
+            agent={agent}
+            tasks={data.tasks}
+            paused={isPaused(agent.id, instances ?? [])}
+            activity={activity}
+            now={now}
+            edit={() => setEditing(agent)}
+          />
         ))}
       </div>
       <LineItem
