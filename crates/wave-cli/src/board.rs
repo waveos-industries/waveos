@@ -19,13 +19,13 @@ fn clean(value: &str, width: usize) -> String {
 
 pub fn table(tasks: &[Task]) {
     println!(
-        "{:<20} {:<12} {:<6} {:>12}  TITLE",
+        "{:<24} {:<12} {:<6} {:>12}  TITLE",
         "ID", "STATE", "TIER", "SPENT USD"
     );
     for task in tasks {
         println!(
-            "{:<20} {:<12} {:<6} {:>12.6}  {}",
-            clean(&task.id, 20),
+            "{:<24} {:<12} {:<6} {:>12.6}  {}",
+            clean(&task.id, 64),
             format!("{:?}", task.state),
             task.tier
                 .map(|t| format!("{t:?}"))
@@ -94,7 +94,7 @@ pub async fn show(root: &Path, once: bool) -> Result<()> {
         ] {
             println!("{name}");
             for task in tasks.iter().filter(|task| states.contains(&task.state)) {
-                println!("  {}  {}", clean(&task.id, 20), clean(&task.title, 65));
+                println!("  {}  {}", clean(&task.id, 64), clean(&task.title, 65));
             }
             println!();
         }
