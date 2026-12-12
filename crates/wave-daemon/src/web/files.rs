@@ -167,6 +167,9 @@ pub(super) async fn write(
     Ok(Json(json!({"ok":true})))
 }
 
+const DIFF_LIMIT: usize = 500_000;
+const UNTRACKED_LIMIT: usize = 200;
+
 pub(super) async fn diff(
     State(app): State<Shared>,
     Query(input): Query<Location>,
@@ -192,14 +195,54 @@ pub(super) async fn diff(
         .filter(|path| !path.is_empty() && permitted(Path::new(path)).is_ok())
         .map(str::to_owned)
         .collect();
-    if allowed.is_empty() {
-        return Ok(Json(json!({"diff":"","truncated":false,"exit_code":0})));
+    let mut diff = String::new();
+    let mut truncated = false;
+    if !allowed.is_empty() {
+        let mut command = vec!["git".into(), "diff".into(), "HEAD".into(), "--".into()];
+        command.extend(allowed);
+        let output = run_command(&command, &root, Duration::from_secs(10), DIFF_LIMIT).await?;
+        if output.exit_code != Some(0) {
+            return Ok(Json(
+                json!({"diff":redactor.redact(&output.output),"truncated":output.truncated,"exit_code":output.exit_code}),
+            ));
+        }
+        diff = output.output;
+        truncated = output.truncated;
     }
-    let mut command = vec!["git".into(), "diff".into(), "HEAD".into(), "--".into()];
-    command.extend(allowed);
-    let output = run_command(&command, &root, Duration::from_secs(10), 500_000).await?;
+    let names = vec![
+        "git".into(),
+        "ls-files".into(),
+        "--others".into(),
+        "--exclude-standard".into(),
+        "-z".into(),
+    ];
+    let untracked = run_command(&names, &root, Duration::from_secs(10), 1_000_000).await?;
+    truncated |= untracked.truncated;
+    let created = untracked
+        .output
+        .split('\0')
+        .filter(|path| !path.is_empty() && permitted(Path::new(path)).is_ok());
+    for (index, path) in created.enumerate() {
+        if index == UNTRACKED_LIMIT || diff.len() >= DIFF_LIMIT {
+            truncated = true;
+            break;
+        }
+        let command = ["git", "diff", "--no-index", "--", "/dev/null", path].map(String::from);
+        let output = run_command(
+            &command,
+            &root,
+            Duration::from_secs(10),
+            DIFF_LIMIT - diff.len(),
+        )
+        .await?;
+        if !diff.is_empty() && !diff.ends_with('\n') {
+            diff.push('\n');
+        }
+        diff.push_str(&output.output);
+        truncated |= output.truncated;
+    }
     Ok(Json(
-        json!({"diff":redactor.redact(&output.output),"truncated":output.truncated,"exit_code":output.exit_code}),
+        json!({"diff":redactor.redact(&diff),"truncated":truncated,"exit_code":0}),
     ))
 }
 

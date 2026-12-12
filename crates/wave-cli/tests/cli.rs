@@ -384,3 +384,23 @@ fn automations_are_managed_and_listed_from_the_cli() {
     let value: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
     assert_eq!(value["firings"], serde_json::json!([]));
 }
+
+#[test]
+fn listed_task_id_can_be_shown() {
+    let root = initialized_root();
+    assert!(
+        wave(root.path(), &["task", "add", "listed"])
+            .status
+            .success()
+    );
+    let list = wave(root.path(), &["task", "list"]);
+    let text = String::from_utf8(list.stdout).unwrap();
+    let id = text
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    assert!(wave(root.path(), &["task", "show", id]).status.success());
+}

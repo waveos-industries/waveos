@@ -20,6 +20,30 @@ WaveOS addresses both with explicit engineering controls:
 - **Profiles, Extensions & Marketplace:** Isolate configurations across profiles, install `agent-plugin` packages (skills + MCP servers) with SHA-256 content-addressed caching and trust gates, and browse/refresh offline-capable marketplace catalogs.
 - **Automations & Recovery:** Schedule recurring tasks with per-run budgets and recover interrupted executions safely into `NeedsYou`.
 
+## Install
+
+macOS (Apple silicon) and Linux (x86_64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/waveos-industries/waveos/main/scripts/install.sh | sh
+```
+
+or with Homebrew:
+
+```sh
+brew install waveos-industries/tap/waveos
+```
+
+The script verifies the SHA-256 checksum and installs `wave` and `wave-daemon` in `~/.local/bin`. Set `WAVE_INSTALL_DIR` or `WAVE_VERSION` to change the destination or pin a version.
+
+Then, inside a Git repository:
+
+```sh
+wave ui --open
+```
+
+CLI agents (Claude Code, Codex and others) must be installed and authenticated; their presets also need Node.js for `npx`.
+
 ## Quick Start
 
 ### Prerequisites
@@ -30,7 +54,7 @@ WaveOS addresses both with explicit engineering controls:
 
 *(Node.js / Bun are only needed if you modify the frontend; the compiled `wave` binary already embeds all UI assets.)*
 
-### Build & Launch the Web UI
+### Build from source
 
 ```sh
 cargo build --workspace --release --locked

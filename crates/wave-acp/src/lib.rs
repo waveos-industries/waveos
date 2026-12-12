@@ -80,7 +80,9 @@ async fn prepare_npx(request: &Request<'_>) -> Result<(), Error> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let child = command.spawn()?;
+    let child = command
+        .spawn()
+        .map_err(|error| spawn_error(&request.command[0], error))?;
     let output = tokio::time::timeout(NPX_PREPARE_TIMEOUT, child.wait_with_output())
         .await
         .map_err(|_| Error::Protocol("Adapter preparation timed out".into()))??;
@@ -174,6 +176,15 @@ pub enum Error {
     AuthRequired(String),
     #[error("The agent could not resume the session: {0}")]
     ResumeFailed(String),
+}
+
+fn spawn_error(program: &str, error: std::io::Error) -> Error {
+    if error.kind() != std::io::ErrorKind::NotFound {
+        return error.into();
+    }
+    Error::Protocol(format!(
+        "Cannot start `{program}`: not found. Install it and make sure it is on PATH"
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -827,7 +838,9 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn()?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| spawn_error(program, error))?;
     let input = child
         .stdin
         .take()

@@ -304,6 +304,8 @@ async fn diff_excludes_private_files_even_when_git_tracks_them() {
     }
     std::fs::write(root.path().join(".env"), "fixture-private-change").unwrap();
     std::fs::write(root.path().join("code.txt"), "after").unwrap();
+    std::fs::write(root.path().join("created.txt"), "brand-new-content").unwrap();
+    std::fs::write(root.path().join(".env.local"), "fixture-private-new").unwrap();
     let response = app
         .oneshot(
             Request::builder()
@@ -319,6 +321,8 @@ async fn diff_excludes_private_files_even_when_git_tracks_them() {
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains("after"));
     assert!(!text.contains("fixture-private-change"));
+    assert!(text.contains("brand-new-content"));
+    assert!(!text.contains("fixture-private-new"));
 }
 
 #[tokio::test]
