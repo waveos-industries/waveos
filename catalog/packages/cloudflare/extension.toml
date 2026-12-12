@@ -1,0 +1,12 @@
+name = "cloudflare"
+version = "1.0.0"
+description = "Use Cloudflare's Code Mode MCP server to progressively discover and call Cloudflare APIs."
+
+[[mcp_servers]]
+name = "cloudflare"
+transport = "http"
+url = "https://mcp.cloudflare.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

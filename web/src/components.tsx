@@ -1,9 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertCircle,
-  Check,
   CheckCircle2,
-  ChevronRight,
   Info,
   LoaderCircle,
   Plus,
@@ -11,7 +9,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { stateNames, usd } from './model';
+import { stateNames } from './model';
 import type { Priority, Task } from './types';
 
 const priorityLabels: Record<Priority, string> = {
@@ -314,30 +312,53 @@ export function PageHead({
 }) {
   return (
     <div className="page-head">
-      <div>
-        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
+      <div className="page-title">
         <h1>{title}</h1>
+        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
       </div>
       <div className="head-actions">{children}</div>
     </div>
   );
 }
 
-export function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
+export function SectionHead({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children?: ReactNode;
+}) {
   return (
-    <button className="task-row" onClick={onOpen}>
-      <span className={`task-symbol state-${task.state}`}>
-        {task.state === 'Done' ? <Check size={15} /> : <i />}
-      </span>
-      <span className="grow">
-        <strong>{task.title}</strong>
-        <small>{task.id}</small>
-      </span>
-      <PriorityBadge priority={task.priority} />
-      <StateBadge task={task} />
-      <span className="mono muted">{usd(task.spent_micros)}</span>
-      <ChevronRight size={15} />
-    </button>
+    <div className="section-head">
+      <h2>{title}</h2>
+      {count !== undefined && <span>{count}</span>}
+      {children && <div className="section-action">{children}</div>}
+    </div>
+  );
+}
+
+export function LineItem({
+  icon: Icon,
+  title,
+  detail,
+  children,
+}: {
+  icon: LucideIcon;
+  title: ReactNode;
+  detail?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="line-item">
+      <Icon size={16} />
+      <div className="grow">
+        <strong>{title}</strong>
+        {detail && <p>{detail}</p>}
+      </div>
+      {children && <div className="inline-actions">{children}</div>}
+    </div>
   );
 }
 
@@ -347,12 +368,16 @@ export function AsyncForm({
   label = 'Salvar',
   icon: Icon = Plus,
   after,
+  cancel,
+  tone = 'primary',
 }: {
   submit: (form: FormData) => Promise<void>;
   children: ReactNode;
   label?: string;
   icon?: LucideIcon;
   after?: () => void;
+  cancel?: () => void;
+  tone?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -373,11 +398,21 @@ export function AsyncForm({
   }
 
   return (
-    <form onSubmit={onSubmit} className="form">
+    <form
+      onSubmit={onSubmit}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault();
+          if (!busy) event.currentTarget.requestSubmit();
+        }
+      }}
+      className="form"
+    >
       <fieldset disabled={busy}>{children}</fieldset>
       <ErrorBox message={error} />
       <footer>
-        <Button type="submit" tone="primary" disabled={busy} icon={busy ? LoaderCircle : Icon}>
+        {cancel && <Button onClick={cancel}>Cancelar</Button>}
+        <Button type="submit" tone={tone} disabled={busy} icon={busy ? LoaderCircle : Icon}>
           {busy ? 'Aguarde…' : label}
         </Button>
       </footer>

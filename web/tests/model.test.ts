@@ -10,6 +10,8 @@ import {
   checkinSummary,
   idPattern,
   instanceAgents,
+  spendSeries,
+  eventTime,
 } from '../src/model';
 import type { Task } from '../src/types';
 
@@ -79,5 +81,33 @@ describe('recurring agent choices', () => {
       { id: 'cli', revision: 1, model: { transport: 'acp' } },
     ]);
     expect(choices.map(agent => agent.id)).toEqual(['api']);
+  });
+});
+
+describe('event times', () => {
+  test('reads store timestamps as UTC', () => {
+    expect(eventTime('2026-12-12 13:04:05')).toBe(Date.UTC(2026, 11, 12, 13, 4, 5));
+  });
+  test('reads RFC 3339 timestamps', () => {
+    expect(eventTime('2026-12-12T13:04:05Z')).toBe(Date.UTC(2026, 11, 12, 13, 4, 5));
+    expect(eventTime('2026-12-12T10:04:05-03:00')).toBe(Date.UTC(2026, 11, 12, 13, 4, 5));
+  });
+});
+
+describe('spend series', () => {
+  const now = new Date(2026, 11, 12, 15, 0).getTime();
+
+  test('fills the days without spend with zero, oldest first', () => {
+    expect(spendSeries([{ day: '2026-12-11', cost_micros: 5 }], now, 3)).toEqual([
+      { day: '2026-12-10', cost_micros: 0 },
+      { day: '2026-12-11', cost_micros: 5 },
+      { day: '2026-12-12', cost_micros: 0 },
+    ]);
+  });
+
+  test('ignores days outside the range', () => {
+    expect(spendSeries([{ day: '2026-11-01', cost_micros: 9 }], now, 1)).toEqual([
+      { day: '2026-12-12', cost_micros: 0 },
+    ]);
   });
 });

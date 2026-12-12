@@ -1,0 +1,12 @@
+name = "calcom"
+version = "1.0.0"
+description = "Manage Cal.com scheduling through Cal.com's hosted MCP server."
+
+[[mcp_servers]]
+name = "calcom"
+transport = "http"
+url = "https://mcp.cal.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

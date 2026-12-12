@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "generated_at": "2026-12-04T00:00:00Z",
+  "generated_at": "2026-12-11T00:00:00Z",
   "entries": [
     {
       "x-compozy": {
@@ -12,6 +12,7 @@
       "description": "Inspect GitHub repositories, issues, pull requests, and releases with GitHub's official MCP server.",
       "version": "1.8.0",
       "artifact_url": "packages/github",
+      "icon": "icons/github.svg",
       "tier": "official",
       "format": "wave",
       "inputs": [
@@ -34,6 +35,7 @@
       "description": "Work with Linear issues, projects, and team knowledge through its hosted MCP server.",
       "version": "1.0.0",
       "artifact_url": "packages/linear",
+      "icon": "icons/linear.svg",
       "tier": "official",
       "format": "wave"
     },
@@ -47,6 +49,271 @@
       "description": "Search and manage Notion workspace content through Notion's hosted MCP server.",
       "version": "1.0.0",
       "artifact_url": "packages/notion",
+      "icon": "icons/notion.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": true
+      },
+      "entry_id": "context7",
+      "name": "Context7",
+      "description": "Fetch current, version-specific library documentation and code examples.",
+      "version": "3.2.3",
+      "artifact_url": "packages/context7",
+      "icon": "icons/context7.png",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "context7_api_key",
+          "label": "Context7 API key (optional)",
+          "type": "secret",
+          "required": false,
+          "default_env": "CONTEXT7_API_KEY"
+        }
+      ]
+    },
+    {
+      "x-compozy": {
+        "category": "finance",
+        "featured": true
+      },
+      "entry_id": "stripe",
+      "name": "Stripe",
+      "description": "Inspect Stripe customers, payments, invoices, and subscriptions through Stripe's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/stripe",
+      "icon": "icons/stripe.svg",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "sentry",
+      "name": "Sentry",
+      "description": "Investigate Sentry issues, events, projects, and releases through its hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/sentry",
+      "icon": "icons/sentry.svg",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "data",
+        "featured": false
+      },
+      "entry_id": "postgres",
+      "name": "PostgreSQL (Yaw Labs)",
+      "description": "Query PostgreSQL with Yaw Labs' maintained MCP server; it is read-only by default.",
+      "version": "0.7.0",
+      "artifact_url": "packages/postgres",
+      "icon": "icons/postgres.png",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "database_url",
+          "label": "PostgreSQL connection URL",
+          "type": "secret",
+          "required": true,
+          "default_env": "DATABASE_URL"
+        }
+      ]
+    },
+    {
+      "x-compozy": {
+        "category": "data",
+        "featured": false
+      },
+      "entry_id": "supabase",
+      "name": "Supabase",
+      "description": "Work with a selected Supabase project through Supabase's hosted MCP server in read-only mode.",
+      "version": "1.0.0",
+      "artifact_url": "packages/supabase",
+      "icon": "icons/supabase.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "research",
+        "featured": false
+      },
+      "entry_id": "brave-search",
+      "name": "Brave Search",
+      "description": "Search the web through Brave's official MCP server.",
+      "version": "2.1.0",
+      "artifact_url": "packages/brave-search",
+      "icon": "icons/brave-search.png",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "brave_api_key",
+          "label": "Brave Search API key",
+          "type": "secret",
+          "required": true,
+          "default_env": "BRAVE_API_KEY"
+        }
+      ]
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "playwright",
+      "name": "Playwright",
+      "description": "Automate browser workflows with Microsoft's Playwright MCP server in headless mode.",
+      "version": "0.0.78",
+      "artifact_url": "packages/playwright",
+      "icon": "icons/playwright.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "data",
+        "featured": false
+      },
+      "entry_id": "posthog",
+      "name": "PostHog",
+      "description": "Analyze product data, feature flags, and observability signals through PostHog's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/posthog",
+      "icon": "icons/posthog.svg",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": false
+      },
+      "entry_id": "airtable",
+      "name": "Airtable",
+      "description": "Search and manage Airtable bases through Airtable's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/airtable",
+      "icon": "icons/airtable.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "gitlab",
+      "name": "GitLab",
+      "description": "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/gitlab",
+      "icon": "icons/gitlab.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": false
+      },
+      "entry_id": "atlassian",
+      "name": "Atlassian",
+      "description": "Work with Jira, Confluence, and Atlassian products through Atlassian's hosted MCP server.",
+      "version": "1.0.1",
+      "artifact_url": "packages/atlassian",
+      "icon": "icons/atlassian.svg",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "grafana",
+      "name": "Grafana",
+      "description": "Inspect Grafana dashboards, metrics, logs, traces, and alerts with write tools disabled.",
+      "version": "1.0.0",
+      "artifact_url": "packages/grafana",
+      "icon": "icons/grafana.svg",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "grafana_url",
+          "label": "Grafana URL",
+          "type": "string",
+          "required": true
+        },
+        {
+          "id": "grafana_service_account_token",
+          "label": "Grafana service account token",
+          "type": "secret",
+          "required": true,
+          "default_env": "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+        }
+      ]
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": false
+      },
+      "entry_id": "calcom",
+      "name": "Cal.com",
+      "description": "Manage Cal.com scheduling through Cal.com's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "packages/calcom",
+      "icon": "icons/calcom.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "cloudflare",
+      "name": "Cloudflare Code Mode",
+      "description": "Use Cloudflare's Code Mode MCP server to progressively discover and call Cloudflare APIs.",
+      "version": "1.0.0",
+      "artifact_url": "packages/cloudflare",
+      "icon": "icons/cloudflare.png",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "repository-orientation",
+      "name": "Repository Orientation",
+      "description": "Adds an evidence-backed repository orientation skill.",
+      "version": "1.0.0",
+      "artifact_url": "packages/repository-orientation",
+      "tier": "official",
+      "format": "wave"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": true
+      },
+      "entry_id": "spec-cycle",
+      "name": "Spec Cycle",
+      "description": "Spec authoring and agent-led delivery in isolated worktrees.",
+      "version": "0.6.0",
+      "artifact_url": "packages/spec-cycle",
       "tier": "official",
       "format": "wave"
     }

@@ -1,5 +1,5 @@
 import { transformSync } from '@babel/core';
-import { mkdir, copyFile } from 'node:fs/promises';
+import { mkdir, copyFile, cp } from 'node:fs/promises';
 
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== '--outdir' || !args[1]))
@@ -12,6 +12,7 @@ const result = await Bun.build({
   naming: 'app.[ext]',
   target: 'browser',
   minify: true,
+  external: ['/fonts/*'],
   define: { 'process.env.NODE_ENV': '"production"' },
   plugins: [
     {
@@ -37,4 +38,5 @@ if (!result.success) {
   process.exit(1);
 }
 await copyFile('./index.html', `${outdir}/index.html`);
+await cp('./src/fonts', `${outdir}/fonts`, { recursive: true });
 console.log(`Built ${result.outputs.length} assets into ${outdir}`);

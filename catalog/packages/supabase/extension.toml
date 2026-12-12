@@ -1,0 +1,12 @@
+name = "supabase"
+version = "1.0.0"
+description = "Work with a selected Supabase project through Supabase's hosted MCP server in read-only mode."
+
+[[mcp_servers]]
+name = "supabase"
+transport = "http"
+url = "https://mcp.supabase.com/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

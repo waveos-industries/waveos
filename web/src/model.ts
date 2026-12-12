@@ -155,3 +155,43 @@ export const idPattern = '[A-Za-z0-9_\\-]+';
 export const instanceAgents = <T extends { revision?: number; model: { transport: string } }>(
   agents: T[]
 ) => agents.filter(agent => agent.revision !== undefined && agent.model.transport === 'openai');
+export const eventTime = (value: string) =>
+  Date.parse(/(Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value.replace(' ', 'T')}Z`);
+export const shortTime = (value: string) => {
+  const time = eventTime(value);
+  return Number.isNaN(time)
+    ? ''
+    : new Date(time).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+};
+
+export interface DaySpend {
+  day: string;
+  cost_micros: number;
+}
+
+export function spendSeries(days: DaySpend[], now: number, count: number): DaySpend[] {
+  const costs = new Map(days.map(item => [item.day, item.cost_micros]));
+  return Array.from({ length: count }, (_, index) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() - (count - 1 - index));
+    const day = [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, '0'),
+      String(date.getDate()).padStart(2, '0'),
+    ].join('-');
+    return { day, cost_micros: costs.get(day) ?? 0 };
+  });
+}
+
+export function blockedNotice(frame: string): string | null {
+  try {
+    const value = JSON.parse(frame) as { blocked?: unknown } | null;
+    return typeof value?.blocked === 'string' ? value.blocked : null;
+  } catch {
+    return null;
+  }
+}
+
+export function terminalPath(task: string): string {
+  return task ? `/api/terminal/pty?task=${encodeURIComponent(task)}` : '/api/terminal/pty';
+}

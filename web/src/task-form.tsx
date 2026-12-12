@@ -21,6 +21,8 @@ export function TaskForm({
     <Dialog title={task ? 'Editar tarefa' : 'Nova tarefa'} onClose={onClose} wide>
       <AsyncForm
         label={task ? 'Salvar alterações' : 'Criar tarefa'}
+        tone="accent"
+        cancel={onClose}
         submit={async form => {
           const title = String(form.get('title')).trim();
           const input = {

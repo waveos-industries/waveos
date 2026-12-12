@@ -1,0 +1,12 @@
+name = "sentry"
+version = "1.0.0"
+description = "Investigate Sentry issues, events, projects, and releases through its hosted MCP server."
+
+[[mcp_servers]]
+name = "sentry"
+transport = "http"
+url = "https://mcp.sentry.dev/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

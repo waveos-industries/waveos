@@ -13,6 +13,94 @@ use std::{
     time::Duration,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetEntry {
+    pub name: String,
+    pub source: String,
+    pub description: String,
+    pub enabled_by_default: bool,
+}
+
+pub fn parse_presets(bytes: &[u8]) -> Result<Vec<PresetEntry>> {
+    let value: Value = serde_json::from_slice(bytes)?;
+    let version = value
+        .get("manifest_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if version != 3 {
+        return Err(Error::Invalid(format!(
+            "Unsupported marketplace presets manifest_version: {version}"
+        )));
+    }
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Invalid("Marketplace presets require an entries array".into()))?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Marketplace preset entry missing name".into()))?;
+        validate_id(name)?;
+        let source = entry
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Error::Invalid(format!("Marketplace preset {name} missing source")))?;
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let enabled_by_default = match entry.get("default").and_then(Value::as_str) {
+            Some("on") => true,
+            Some("off") => false,
+            _ => {
+                return Err(Error::Invalid(format!(
+                    "Marketplace preset {name} default must be on or off"
+                )));
+            }
+        };
+        out.push(PresetEntry {
+            name: name.to_owned(),
+            source: source.to_owned(),
+            description,
+            enabled_by_default,
+        });
+    }
+    Ok(out)
+}
+
+pub fn normalize_github_repo(location: &str) -> Option<String> {
+    let raw = location
+        .strip_prefix("github:")
+        .or_else(|| location.strip_prefix("https://github.com/"))
+        .or_else(|| location.strip_prefix("http://github.com/"))?;
+    let clean = raw
+        .trim()
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or_else(|| raw.trim().trim_end_matches('/'));
+    let mut parts = clean.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    if !owner
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || !repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
 #[derive(Debug, Clone)]
 pub struct FetchedCatalog {
     pub document_digest: String,
@@ -149,13 +237,11 @@ fn resolve_local_file(path: &Path) -> Result<(PathBuf, PathBuf)> {
     )))
 }
 
-fn resolve_remote_url(location: &str) -> Result<String> {
-    let url = if let Some(repo) = location.strip_prefix("github:") {
-        let clean = repo.trim().trim_matches('/');
-        if clean.split('/').count() != 2 {
-            return Err(Error::Invalid(format!("Invalid GitHub source: {location}")));
-        }
+pub fn resolve_remote_url(location: &str) -> Result<String> {
+    let url = if let Some(clean) = normalize_github_repo(location) {
         format!("https://raw.githubusercontent.com/{clean}/main/.claude-plugin/marketplace.json")
+    } else if location.starts_with("github:") {
+        return Err(Error::Invalid(format!("Invalid GitHub source: {location}")));
     } else if location.ends_with(".json") {
         location.to_owned()
     } else {
@@ -251,6 +337,22 @@ fn parse_v3_entries(
                 Value::String(resolved.to_string_lossy().into_owned()),
             );
         }
+        if let Some(icon) = entry.get("icon").and_then(Value::as_str)
+            && let Some(obj) = payload.as_object_mut()
+        {
+            if let Some(file) = icon.strip_prefix("icons/")
+                && is_safe_icon_file(file)
+            {
+                obj.insert(
+                    "icon".into(),
+                    Value::String(format!("/api/marketplace/icons/{file}")),
+                );
+            } else if icon.starts_with("https://") && validate_endpoint(icon).is_ok() {
+                obj.insert("icon".into(), Value::String(icon.to_owned()));
+            } else {
+                obj.remove("icon");
+            }
+        }
         out.push(CatalogEntry {
             source: source_name.to_owned(),
             entry_id: entry_id.to_owned(),
@@ -309,7 +411,7 @@ fn parse_plugin_entries(
         } else {
             raw_source.to_owned()
         };
-        let payload = json!({
+        let mut payload = json!({
             "entry_id": name,
             "name": name,
             "description": description,
@@ -319,6 +421,22 @@ fn parse_plugin_entries(
             "category": category,
             "artifact_url": artifact_url,
         });
+        if let Some(icon) = plugin.get("icon").and_then(Value::as_str)
+            && let Some(obj) = payload.as_object_mut()
+        {
+            if let Some(file) = icon.strip_prefix("icons/")
+                && is_safe_icon_file(file)
+            {
+                obj.insert(
+                    "icon".into(),
+                    Value::String(format!("/api/marketplace/icons/{file}")),
+                );
+            } else if icon.starts_with("https://") && validate_endpoint(icon).is_ok() {
+                obj.insert("icon".into(), Value::String(icon.to_owned()));
+            } else {
+                obj.remove("icon");
+            }
+        }
         out.push(CatalogEntry {
             source: source_name.to_owned(),
             entry_id: name.to_owned(),
@@ -333,4 +451,20 @@ fn parse_plugin_entries(
         });
     }
     Ok(out)
+}
+
+pub fn is_safe_icon_file(file: &str) -> bool {
+    if file.is_empty()
+        || file.len() > 128
+        || file.contains('/')
+        || file.contains('\\')
+        || file.contains("..")
+    {
+        return false;
+    }
+    let has_valid_ext = file.ends_with(".svg") || file.ends_with(".png");
+    has_valid_ext
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }

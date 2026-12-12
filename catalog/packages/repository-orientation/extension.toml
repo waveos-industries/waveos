@@ -1,0 +1,7 @@
+name = "repository-orientation"
+version = "1.0.0"
+description = "Adds an evidence-backed repository orientation skill."
+
+[[skills]]
+name = "repository-orientation"
+path = "skills/repository-orientation"

@@ -1,0 +1,12 @@
+name = "atlassian"
+version = "1.0.1"
+description = "Work with Jira, Confluence, and Atlassian products through Atlassian's hosted MCP server."
+
+[[mcp_servers]]
+name = "atlassian"
+transport = "http"
+url = "https://mcp.atlassian.com/v2/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

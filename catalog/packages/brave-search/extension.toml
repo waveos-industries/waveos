@@ -1,0 +1,18 @@
+name = "brave-search"
+version = "2.1.0"
+description = "Search the web through Brave's official MCP server."
+
+[[inputs]]
+id = "brave_api_key"
+label = "Brave Search API key"
+type = "secret"
+required = true
+default_env = "BRAVE_API_KEY"
+
+[[mcp_servers]]
+name = "brave-search"
+transport = "stdio"
+command = ["npx", "-y", "@brave/brave-search-mcp-server@2.1.0"]
+
+[mcp_servers.env]
+BRAVE_API_KEY = "{input:brave_api_key}"

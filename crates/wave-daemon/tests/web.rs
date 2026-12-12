@@ -91,63 +91,25 @@ async fn custom_model_credentials_are_blocked_before_writes_and_redacted_on_read
         assert_eq!(data["content"], "[REDACTED]");
         assert_eq!(data["redacted"], true);
     }
-    for (uri, method, body) in [
-        (
-            "/api/file",
-            "PUT",
-            serde_json::json!({"path":"safe.txt","content":FIXTURE}),
-        ),
-        (
-            "/api/terminal",
-            "POST",
-            serde_json::json!({"command":format!("printf {FIXTURE}")}),
-        ),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .header("host", "127.0.0.1:4321")
-                    .header("cookie", COOKIE)
-                    .header("x-waveos-client", "web")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-    assert!(!root.path().join("safe.txt").exists());
-    assert!(store.documents("terminal").await.unwrap().is_empty());
     let response = app
         .clone()
         .oneshot(
             Request::builder()
-                .method("POST")
-                .uri("/api/terminal")
+                .method("PUT")
+                .uri("/api/file")
                 .header("host", "127.0.0.1:4321")
                 .header("cookie", COOKIE)
                 .header("x-waveos-client", "web")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    serde_json::json!({"command":"printf '%s' \"$WAVE_FIXTURE_FAST_AUTH\""})
-                        .to_string(),
+                    serde_json::json!({"path":"safe.txt","content":FIXTURE}).to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let data: serde_json::Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), 2_000_000).await.unwrap()).unwrap();
-    assert_eq!(data["output"], "[REDACTED]");
-    assert_eq!(
-        store.documents("terminal").await.unwrap()[0]["output"],
-        "[REDACTED]"
-    );
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(!root.path().join("safe.txt").exists());
     let mut task = wave_core::domain::Task::new("REDACTION".into(), "fixture".into(), 100, 100);
     task.prompt = FIXTURE.into();
     store.insert(&task).await.unwrap();
@@ -357,38 +319,6 @@ async fn diff_excludes_private_files_even_when_git_tracks_them() {
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains("after"));
     assert!(!text.contains("fixture-private-change"));
-}
-
-#[tokio::test]
-async fn terminal_uses_the_same_writer_lock_as_a_worktree_agent() {
-    let (root, app) = app().await;
-    let store = wave_core::store::Store::open(root.path()).await.unwrap();
-    let mut task = wave_core::domain::Task::new("TASK-LOCK".into(), "fixture".into(), 100, 100);
-    task.mode = Some(wave_core::domain::WorkspaceMode::Worktree);
-    task.workspace = Some(root.path().to_string_lossy().into_owned());
-    store.insert(&task).await.unwrap();
-    let _lock = wave_core::workspace::Lock::acquire(
-        &root.path().join(".waveos/locks/worktree-TASK-LOCK.lock"),
-    )
-    .unwrap();
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/terminal")
-                .header("host", "127.0.0.1:4321")
-                .header("cookie", COOKIE)
-                .header("x-waveos-client", "web")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"command":"printf should-not-run","task":"TASK-LOCK"}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    assert!(store.documents("terminal").await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1390,4 +1320,89 @@ async fn overview_and_event_pages_share_ids_and_redact_details() {
         .await
         .unwrap();
     assert!(String::from_utf8_lossy(&body).contains("resync_required"));
+}
+
+#[tokio::test]
+async fn embedded_fonts_are_served_to_the_session_only() {
+    let (_root, app) = app().await;
+    for uri in [
+        "/fonts/schibsted-grotesk.woff2",
+        "/fonts/spline-sans-mono.woff2",
+    ] {
+        assert_eq!(
+            raw(&app, uri, None).await.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+        let response = raw(&app, uri, Some(COOKIE)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(response.headers()["content-type"], "font/woff2", "{uri}");
+        let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+        assert!(body.starts_with(b"wOF2"), "{uri}");
+    }
+    assert_eq!(
+        raw(&app, "/fonts/unknown.woff2", Some(COOKIE))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn activity_is_grouped_by_task_and_needs_a_start() {
+    let (root, app) = app().await;
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    store
+        .insert(&wave_core::domain::Task::new(
+            "TASK-1".into(),
+            "test".into(),
+            100,
+            100,
+        ))
+        .await
+        .unwrap();
+    store
+        .record("TASK-1", "tool_activity", &"editing")
+        .await
+        .unwrap();
+    let response = raw(
+        &app,
+        "/api/activity?since=2000-01-01T00:00:00Z",
+        Some(COOKIE),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(data["tasks"]["TASK-1"][0]["kind"], "tool_activity");
+    assert_eq!(
+        raw(&app, "/api/activity", Some(COOKIE)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        raw(&app, "/api/activity?since=2000-01-01T00:00:00Z", None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn daily_spend_needs_a_session_and_a_start() {
+    let (_root, app) = app().await;
+    let response = raw(&app, "/api/spend?since=2000-01-01T00:00:00Z", Some(COOKIE)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(data["days"], serde_json::json!([]));
+    assert_eq!(
+        raw(&app, "/api/spend", Some(COOKIE)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        raw(&app, "/api/spend?since=2000-01-01T00:00:00Z", None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
 }

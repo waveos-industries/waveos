@@ -9,13 +9,13 @@ mod marketplace;
 mod observe;
 mod profiles;
 mod projects;
+mod pty;
 mod tasks;
-mod terminal;
 
 use anyhow::Result;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
@@ -101,10 +101,7 @@ impl ProjectHost {
                 ));
             }
         }
-        if old
-            .terminal_active
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if old.terminal_busy() {
             return Err(conflict(
                 "Interrompa o comando no terminal antes de trocar de projeto",
             ));
@@ -154,8 +151,7 @@ pub(super) struct App {
     port: u16,
     runs: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     capacity: Arc<Semaphore>,
-    terminal_active: AtomicBool,
-    terminal_cancel: Notify,
+    pty_running: AtomicUsize,
     session: Arc<Session>,
     shutdown: Arc<watch::Sender<bool>>,
     monitor_stop: watch::Sender<bool>,
@@ -210,6 +206,10 @@ impl App {
         Ok(Redactor::for_config(&Config::load(&self.root)?, &self.store).await?)
     }
 
+    fn terminal_busy(&self) -> bool {
+        self.pty_running.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+
     fn is_stopping(&self) -> bool {
         *self.shutdown.borrow()
     }
@@ -217,7 +217,6 @@ impl App {
     fn begin_shutdown(&self) {
         self.shutdown.send_replace(true);
         self.monitor_stop.send_replace(true);
-        self.terminal_cancel.notify_one();
     }
 
     fn stop_monitor(&self) {
@@ -327,8 +326,7 @@ async fn make_app_with(
         port,
         runs: Mutex::new(HashMap::new()),
         capacity: Arc::new(Semaphore::new(8)),
-        terminal_active: AtomicBool::new(false),
-        terminal_cancel: Notify::new(),
+        pty_running: AtomicUsize::new(0),
         session,
         shutdown,
         monitor_stop,
@@ -452,7 +450,24 @@ fn routes(app: Shared) -> Router {
                 )
             }),
         )
+        .route(
+            "/fonts/{file}",
+            get(|Path(file): Path<String>| async move {
+                let bytes: &'static [u8] = match file.as_str() {
+                    "schibsted-grotesk.woff2" => {
+                        include_bytes!("../../assets/fonts/schibsted-grotesk.woff2")
+                    }
+                    "spline-sans-mono.woff2" => {
+                        include_bytes!("../../assets/fonts/spline-sans-mono.woff2")
+                    }
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                ([(header::CONTENT_TYPE, "font/woff2")], bytes).into_response()
+            }),
+        )
         .route("/api/snapshot", get(snapshot))
+        .route("/api/activity", get(tasks::activity))
+        .route("/api/spend", get(tasks::spend))
         .route("/api/events", get(events))
         .route("/api/overview", get(observe::overview))
         .route("/api/domain-events", get(observe::page))
@@ -583,6 +598,7 @@ fn routes(app: Shared) -> Router {
         )
         .route("/api/marketplace", get(marketplace::browse))
         .route("/api/marketplace/sections", get(marketplace::sections))
+        .route("/api/marketplace/icons/{file}", get(marketplace::icon))
         .route(
             "/api/marketplace/entries/{source}/{entry_id}",
             get(marketplace::entry),
@@ -603,8 +619,7 @@ fn routes(app: Shared) -> Router {
         .route("/api/files", get(files::list))
         .route("/api/file", get(files::read).put(files::write))
         .route("/api/diff", get(files::diff))
-        .route("/api/terminal", post(terminal::execute))
-        .route("/api/terminal/cancel", post(terminal::cancel))
+        .route("/api/terminal/pty", get(pty::open))
         .route("/api/schedules/{id}/toggle", post(catalog::toggle_schedule))
         .route(
             "/api/schedules/{id}/history",
@@ -791,7 +806,6 @@ async fn snapshot(State(app): State<Shared>) -> ApiResult<Json<Value>> {
 }
 async fn snapshot_value(app: &Shared) -> Result<Value> {
     let config = Config::load(&app.root)?;
-    let history = app.store.documents("terminal").await?;
     let schedules = app.store.documents("schedules").await?;
     let profiles = app.store.profiles().await?;
     let active_profile = app.store.active_profile().await?;
@@ -802,7 +816,7 @@ async fn snapshot_value(app: &Shared) -> Result<Value> {
         wave_core::extensions::lifecycle::list_views(&app.store, &active_profile.id).await?;
     let marketplace_sources = app.store.marketplace_sources().await?;
     let redactor = Redactor::for_config(&config, &app.store).await?;
-    let mut value = json!({"version":env!("CARGO_PKG_VERSION"),"project":{"name":app.root.file_name().and_then(|s|s.to_str()).unwrap_or("Projeto"),"path":app.root},"tasks":app.store.list().await?,"config":config,"agents":agents,"terminal":{"active":app.terminal_active.load(std::sync::atomic::Ordering::Acquire),"history":history},"schedules":schedules,"profiles":profiles,"active_profile":active_profile.id,"extensions":extensions,"marketplace_sources":marketplace_sources});
+    let mut value = json!({"version":env!("CARGO_PKG_VERSION"),"project":{"name":app.root.file_name().and_then(|s|s.to_str()).unwrap_or("Projeto"),"path":app.root},"tasks":app.store.list().await?,"config":config,"agents":agents,"schedules":schedules,"profiles":profiles,"active_profile":active_profile.id,"extensions":extensions,"marketplace_sources":marketplace_sources});
     redactor.redact_json(&mut value);
     Ok(value)
 }

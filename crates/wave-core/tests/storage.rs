@@ -319,3 +319,59 @@ async fn upgraded_legacy_database_keeps_tasks_and_accepts_runs() {
         .unwrap();
     assert_eq!(run.task_id, "TASK-1");
 }
+
+#[tokio::test]
+async fn activity_lists_live_events_from_the_given_instant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = run_fixture(dir.path()).await;
+    store
+        .record("TASK-1", "user_message", &"first")
+        .await
+        .unwrap();
+    store
+        .record("TASK-1", "user_message", &"second")
+        .await
+        .unwrap();
+    let last = store.events("TASK-1").await.unwrap()[1]["seq"]
+        .as_i64()
+        .unwrap();
+    wave_core::rewind::rewind(&store, "TASK-1", last)
+        .await
+        .unwrap();
+
+    let activity = store.activity("2000-01-01T00:00:00Z").await.unwrap();
+    let kinds: Vec<_> = activity["TASK-1"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .filter(|kind| *kind == "user_message")
+        .collect();
+    assert_eq!(kinds, ["user_message"]);
+    assert!(activity["TASK-1"][0]["at"].is_string());
+    assert_eq!(
+        store.activity("2999-01-01T00:00:00Z").await.unwrap(),
+        serde_json::json!({})
+    );
+}
+
+#[tokio::test]
+async fn daily_spend_sums_usage_from_the_given_instant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, runs) = run_fixture(dir.path()).await;
+    runs.start("TASK-1", "request-1").await.unwrap();
+    for _ in 0..2 {
+        store.reserve("TASK-1", 40, 40).await.unwrap();
+        store.settle("TASK-1", 20, 10).await.unwrap();
+    }
+
+    let spend = store.daily_spend("2000-01-01T00:00:00Z").await.unwrap();
+    assert_eq!(spend.as_array().unwrap().len(), 1);
+    assert_eq!(spend[0]["cost_micros"], 40);
+    assert_eq!(spend[0]["tokens"], 20);
+    assert_eq!(spend[0]["day"].as_str().unwrap().len(), 10);
+    assert_eq!(
+        store.daily_spend("2999-01-01T00:00:00Z").await.unwrap(),
+        serde_json::json!([])
+    );
+}

@@ -1,0 +1,12 @@
+name = "gitlab"
+version = "1.0.0"
+description = "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's hosted MCP server."
+
+[[mcp_servers]]
+name = "gitlab"
+transport = "http"
+url = "https://gitlab.com/api/v4/mcp"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

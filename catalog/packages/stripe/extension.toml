@@ -1,0 +1,12 @@
+name = "stripe"
+version = "1.0.0"
+description = "Inspect Stripe customers, payments, invoices, and subscriptions through Stripe's hosted MCP server."
+
+[[mcp_servers]]
+name = "stripe"
+transport = "http"
+url = "https://mcp.stripe.com"
+
+[mcp_servers.auth]
+method = "oauth"
+registration = "dynamic"

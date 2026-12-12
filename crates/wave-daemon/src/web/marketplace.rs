@@ -137,3 +137,35 @@ pub(super) async fn refresh_source(
 ) -> ApiResult<Json<RefreshResult>> {
     Ok(Json(app.store.refresh_marketplace_source(&name).await?))
 }
+
+pub(super) async fn icon(
+    State(app): State<Shared>,
+    Path(file): Path<String>,
+) -> ApiResult<Response> {
+    if !source::is_safe_icon_file(&file) {
+        return Err(ApiError::from(wave_core::Error::Invalid(
+            "Invalid catalog icon filename".into(),
+        )));
+    }
+    let icons_dir = app.root.join("catalog").join("icons");
+    let path = icons_dir.join(&file);
+    if !path.is_file() {
+        return Err(ApiError::from(wave_core::Error::NotFound(format!(
+            "Unknown catalog icon: {file}"
+        ))));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(anyhow::Error::from)?;
+    let content_type = if file.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "image/png"
+    };
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
+        .header("x-content-type-options", "nosniff")
+        .body(axum::body::Body::from(bytes))
+        .map_err(anyhow::Error::from)?;
+    Ok(response)
+}

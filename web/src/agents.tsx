@@ -1,7 +1,16 @@
 import { useState } from 'react';
 import { ArrowUpRight, Bot, Cpu, Plus, Save, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import { api, useResource } from './api';
-import { AsyncForm, Button, ConfirmDialog, Dialog, Field, PageHead, toast } from './components';
+import {
+  AsyncForm,
+  Button,
+  ConfirmDialog,
+  Dialog,
+  Field,
+  PageHead,
+  toast,
+  LineItem,
+} from './components';
 import { command, instanceAgents, references } from './model';
 import type { Agent, Model, RuntimePreset, Snapshot, Tier } from './types';
 import { Instances } from './instances';
@@ -37,13 +46,13 @@ export function ready(model: Model) {
       );
 }
 
-export function Agents({ data }: { data: Snapshot }) {
+export function Agents({ data, openSettings }: { data: Snapshot; openSettings: () => void }) {
   const [editing, setEditing] = useState<Agent | null>(null);
   const agents = allAgents(data);
 
   return (
     <div className="page-content">
-      <PageHead eyebrow="Executores" title="Agentes">
+      <PageHead eyebrow="Quem executa cada tipo de trabalho" title="Agentes">
         <Button
           tone="primary"
           icon={Plus}
@@ -60,10 +69,6 @@ export function Agents({ data }: { data: Snapshot }) {
           Novo agente
         </Button>
       </PageHead>
-      <p className="page-description">
-        Escolha quem executa cada tipo de trabalho. Os tiers padrão alimentam o roteamento
-        automático.
-      </p>
       <div className="agent-grid">
         {agents.map(agent => (
           <button className="agent-card" key={agent.id} onClick={() => setEditing(agent)}>
@@ -100,23 +105,21 @@ export function Agents({ data }: { data: Snapshot }) {
           </button>
         ))}
       </div>
-      <section className="info-panel">
-        <span className="info-panel-icon">
-          <ShieldCheck size={22} />
-        </span>
-        <div>
-          <h3>
-            {data.config.policy.strict_budget
-              ? 'Orçamento estrito ativado'
-              : 'Execução ACP com contabilidade consultiva'}
-          </h3>
-          <p>
-            {data.config.policy.strict_budget
-              ? 'Chamadas HTTP reservam orçamento antes da execução. ACP exige desativar o modo estrito nas configurações, pois o protocolo não garante um teto financeiro.'
-              : 'Para agentes ACP, tokens e gastos não são medidos pelo WaveOS. O timeout e o limite de tentativas permanecem ativos.'}
-          </p>
-        </div>
-      </section>
+      <LineItem
+        icon={ShieldCheck}
+        title={
+          data.config.policy.strict_budget
+            ? 'Orçamento estrito ativado'
+            : 'Execução ACP com contabilidade consultiva'
+        }
+        detail={
+          data.config.policy.strict_budget
+            ? 'Chamadas HTTP reservam orçamento antes da execução. ACP exige desativar o modo estrito nas configurações, pois o protocolo não garante um teto financeiro.'
+            : 'Para agentes ACP, tokens e gastos não são medidos pelo WaveOS. O timeout e o limite de tentativas permanecem ativos.'
+        }
+      >
+        <Button onClick={openSettings}>Abrir configurações</Button>
+      </LineItem>
       <Instances agents={instanceAgents(agents)} />
       {editing && <AgentForm agent={editing} close={() => setEditing(null)} />}
     </div>

@@ -1,0 +1,12 @@
+schema_version = 2
+name = "spec-cycle"
+version = "0.6.0"
+description = "Spec authoring and agent-led delivery in isolated worktrees."
+
+[[skills]]
+name = "cy-create-spec"
+path = "skills/cy-create-spec"
+
+[[skills]]
+name = "git-rebase"
+path = "skills/git-rebase"
