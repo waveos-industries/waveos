@@ -10,11 +10,17 @@ use crate::{
 use sqlx::{Row, sqlite::SqliteRow};
 use std::{
     collections::BTreeMap,
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const RESERVED_NAMES: [&str; 2] = ["compozy", "compozy-catalog"];
 const DEFAULT_CATALOG: &str = "waveos-catalog";
+const DUPLICATE_PRIORITY: [&str; 3] = [
+    DEFAULT_CATALOG,
+    "claude-plugins-official",
+    "compozy-plugins",
+];
 const PRESETS: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../catalog/v3/marketplaces.json"
@@ -294,7 +300,7 @@ impl Store {
         .ok_or_else(|| Error::NotFound(format!("Unknown marketplace entry: {source_name}/{entry_id}")))
     }
 
-    pub async fn browse_marketplace(&self, query: &BrowseQuery) -> Result<BrowsePage> {
+    async fn matching_entries(&self, query: &BrowseQuery) -> Result<(Vec<CatalogEntry>, bool)> {
         let sources = self.marketplace_sources().await?;
         let now = now_secs();
         let stale = sources.iter().any(|s| {
@@ -321,9 +327,30 @@ impl Store {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
+        let entries = rows
+            .iter()
+            .map(entry_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        let mut best: BTreeMap<String, (bool, usize)> = BTreeMap::new();
+        if source_filter.is_none() {
+            for entry in &entries {
+                if let Some(rank) = duplicate_rank(entry) {
+                    best.entry(entry.entry_id.clone())
+                        .and_modify(|current| *current = (*current).min(rank))
+                        .or_insert(rank);
+                }
+            }
+        }
+
         let mut filtered: Vec<CatalogEntry> = Vec::new();
-        for row in &rows {
-            let entry = entry_from_row(row)?;
+        for entry in entries {
+            if let Some(rank) = duplicate_rank(&entry)
+                && best
+                    .get(&entry.entry_id)
+                    .is_some_and(|winner| *winner < rank)
+            {
+                continue;
+            }
             if let Some(cat) = category
                 && !entry.category.eq_ignore_ascii_case(cat)
             {
@@ -345,7 +372,11 @@ impl Store {
             }
             filtered.push(entry);
         }
+        Ok((filtered, stale))
+    }
 
+    pub async fn browse_marketplace(&self, query: &BrowseQuery) -> Result<BrowsePage> {
+        let (filtered, stale) = self.matching_entries(query).await?;
         let total = filtered.len();
         let start = query
             .cursor
@@ -376,15 +407,10 @@ impl Store {
 
     pub async fn marketplace_sections(&self, per_section: usize) -> Result<SectionsResponse> {
         let per_section = per_section.clamp(1, 50);
-        let page = self
-            .browse_marketplace(&BrowseQuery {
-                limit: Some(200),
-                ..BrowseQuery::default()
-            })
-            .await?;
+        let (mut entries, stale) = self.matching_entries(&BrowseQuery::default()).await?;
+        entries.sort_by_key(|entry| entry.source != DEFAULT_CATALOG);
         let mut sections = Vec::new();
-        let featured: Vec<CatalogEntry> = page
-            .items
+        let featured: Vec<CatalogEntry> = entries
             .iter()
             .filter(|entry| entry.featured)
             .cloned()
@@ -399,7 +425,7 @@ impl Store {
             });
         }
         let mut by_category: BTreeMap<String, Vec<CatalogEntry>> = BTreeMap::new();
-        for entry in page.items {
+        for entry in entries {
             let key = if entry.category.trim().is_empty() {
                 "general".to_owned()
             } else {
@@ -417,11 +443,17 @@ impl Store {
                 total,
             });
         }
-        Ok(SectionsResponse {
-            sections,
-            stale: page.stale,
-        })
+        Ok(SectionsResponse { sections, stale })
     }
+}
+
+fn duplicate_rank(entry: &CatalogEntry) -> Option<(bool, usize)> {
+    let priority = DUPLICATE_PRIORITY
+        .iter()
+        .position(|source| *source == entry.source)?;
+    let artifact = entry.payload["artifact_url"].as_str().unwrap_or_default();
+    let installable = artifact.starts_with("https://") || Path::new(artifact).is_absolute();
+    Some((!installable, priority))
 }
 
 fn cursor_key(entry: &CatalogEntry) -> String {
