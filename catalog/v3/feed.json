@@ -1,0 +1,340 @@
+{
+  "manifest_version": 3,
+  "generated_at": "2026-12-11T00:00:00Z",
+  "entries": [
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": true
+      },
+      "entry_id": "github",
+      "name": "GitHub",
+      "description": "Inspect GitHub repositories, issues, pull requests, and releases with GitHub's official MCP server.",
+      "version": "1.8.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/github-v1.8.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/github.svg",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "github_personal_access_token",
+          "label": "GitHub personal access token",
+          "type": "secret",
+          "required": true,
+          "default_env": "GITHUB_PERSONAL_ACCESS_TOKEN"
+        }
+      ],
+      "digest_sha256": "0e5fbd96ca993f15796c3db4659923a95ea65b23f317b6a0575220b1c255d9c1"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": true
+      },
+      "entry_id": "linear",
+      "name": "Linear",
+      "description": "Work with Linear issues, projects, and team knowledge through its hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/linear-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/linear.svg",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "95e682be3c3a7fc7284bca9d1ac2c9f0c053d71ac21fab5491604c50d3ab1e4a"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": true
+      },
+      "entry_id": "notion",
+      "name": "Notion",
+      "description": "Search and manage Notion workspace content through Notion's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/notion-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/notion.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "2bc9282120b6669186c05d180de18ac4aebb87660192f36ca34e9f18d5445f92"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": true
+      },
+      "entry_id": "context7",
+      "name": "Context7",
+      "description": "Fetch current, version-specific library documentation and code examples.",
+      "version": "3.2.3",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/context7-v3.2.3.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/context7.png",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "context7_api_key",
+          "label": "Context7 API key (optional)",
+          "type": "secret",
+          "required": false,
+          "default_env": "CONTEXT7_API_KEY"
+        }
+      ],
+      "digest_sha256": "c4c8ce12952654938930ff466b30e18b235a58df3e6a543964f2c228b2277079"
+    },
+    {
+      "x-compozy": {
+        "category": "finance",
+        "featured": true
+      },
+      "entry_id": "stripe",
+      "name": "Stripe",
+      "description": "Inspect Stripe customers, payments, invoices, and subscriptions through Stripe's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/stripe-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/stripe.svg",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "0acee6206c585cc0d5700da14e2c1c611014608dda5f570d7290b903213777f9"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "sentry",
+      "name": "Sentry",
+      "description": "Investigate Sentry issues, events, projects, and releases through its hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/sentry-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/sentry.svg",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "581d30c5d3ef9548cb39760d70bce75170d0e484980a7df786d8ffa552f692db"
+    },
+    {
+      "x-compozy": {
+        "category": "data",
+        "featured": false
+      },
+      "entry_id": "postgres",
+      "name": "PostgreSQL (Yaw Labs)",
+      "description": "Query PostgreSQL with Yaw Labs' maintained MCP server; it is read-only by default.",
+      "version": "0.7.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/postgres-v0.7.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/postgres.png",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "database_url",
+          "label": "PostgreSQL connection URL",
+          "type": "secret",
+          "required": true,
+          "default_env": "DATABASE_URL"
+        }
+      ],
+      "digest_sha256": "8c4dbd386ead2972075de7c7b56e91ced4c82a4b3363bf5ed032cd503bf50d57"
+    },
+    {
+      "x-compozy": {
+        "category": "data",
+        "featured": false
+      },
+      "entry_id": "supabase",
+      "name": "Supabase",
+      "description": "Work with a selected Supabase project through Supabase's hosted MCP server in read-only mode.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/supabase-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/supabase.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "7967dfd4c20080aad966fd4caab2ae0979b5ea0ef36ef434c656f3f4f463099b"
+    },
+    {
+      "x-compozy": {
+        "category": "research",
+        "featured": false
+      },
+      "entry_id": "brave-search",
+      "name": "Brave Search",
+      "description": "Search the web through Brave's official MCP server.",
+      "version": "2.1.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/brave-search-v2.1.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/brave-search.png",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "brave_api_key",
+          "label": "Brave Search API key",
+          "type": "secret",
+          "required": true,
+          "default_env": "BRAVE_API_KEY"
+        }
+      ],
+      "digest_sha256": "77fd3c4b11137b0e4db9ea0e89bb8119814e51daef8032eed27c91e68cbf9b99"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "playwright",
+      "name": "Playwright",
+      "description": "Automate browser workflows with Microsoft's Playwright MCP server in headless mode.",
+      "version": "0.0.78",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/playwright-v0.0.78.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/playwright.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "b2bcb85366bb2662884824ed28962f9648fc3817d856f4b5364dd8cbb012a2b0"
+    },
+    {
+      "x-compozy": {
+        "category": "data",
+        "featured": false
+      },
+      "entry_id": "posthog",
+      "name": "PostHog",
+      "description": "Analyze product data, feature flags, and observability signals through PostHog's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/posthog-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/posthog.svg",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "a0f9c19eabd5400f1d1e02d1946b71b38768d68ce73e69e16c4d4d0faf7947ad"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": false
+      },
+      "entry_id": "airtable",
+      "name": "Airtable",
+      "description": "Search and manage Airtable bases through Airtable's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/airtable-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/airtable.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "df3a7502afe07e5c098edd3187deba50abe653bb282dfc2fe3f3e984e22b804c"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "gitlab",
+      "name": "GitLab",
+      "description": "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/gitlab-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/gitlab.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "36930836d31da070ccae16b299ff5e4c545c644ef53dc3197009156c5d939ab9"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": false
+      },
+      "entry_id": "atlassian",
+      "name": "Atlassian",
+      "description": "Work with Jira, Confluence, and Atlassian products through Atlassian's hosted MCP server.",
+      "version": "1.0.1",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/atlassian-v1.0.1.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/atlassian.svg",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "245dc25c6365531f27609f1a7db5c5772c52b6b0b635d57349e25096b5884d7c"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "grafana",
+      "name": "Grafana",
+      "description": "Inspect Grafana dashboards, metrics, logs, traces, and alerts with write tools disabled.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/grafana-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/grafana.svg",
+      "tier": "official",
+      "format": "wave",
+      "inputs": [
+        {
+          "id": "grafana_url",
+          "label": "Grafana URL",
+          "type": "string",
+          "required": true
+        },
+        {
+          "id": "grafana_service_account_token",
+          "label": "Grafana service account token",
+          "type": "secret",
+          "required": true,
+          "default_env": "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+        }
+      ],
+      "digest_sha256": "bca39adda45e8b28ea8b3b34a06b3142889c8f22c262d6c896dd3b5df025b27e"
+    },
+    {
+      "x-compozy": {
+        "category": "productivity",
+        "featured": false
+      },
+      "entry_id": "calcom",
+      "name": "Cal.com",
+      "description": "Manage Cal.com scheduling through Cal.com's hosted MCP server.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/calcom-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/calcom.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "ff2ed12616a97f31512364f724bbca0636b540cb9f983a3811ea327224d71945"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "cloudflare",
+      "name": "Cloudflare Code Mode",
+      "description": "Use Cloudflare's Code Mode MCP server to progressively discover and call Cloudflare APIs.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/cloudflare-v1.0.0.tar.gz",
+      "icon": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/icons/cloudflare.png",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "f5f29a5b71fea8259f31fbe2ff94a283c7b5364d9db87bf16bf04f94b4212b5d"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": false
+      },
+      "entry_id": "repository-orientation",
+      "name": "Repository Orientation",
+      "description": "Adds an evidence-backed repository orientation skill.",
+      "version": "1.0.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/repository-orientation-v1.0.0.tar.gz",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "05a54dafa8bf1cb492dcb2b171d0b4d81b96de8392a722e21b9d4bab48e8f803"
+    },
+    {
+      "x-compozy": {
+        "category": "development",
+        "featured": true
+      },
+      "entry_id": "spec-cycle",
+      "name": "Spec Cycle",
+      "description": "Spec authoring and agent-led delivery in isolated worktrees.",
+      "version": "0.6.0",
+      "artifact_url": "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/artifacts/spec-cycle-v0.6.0.tar.gz",
+      "tier": "official",
+      "format": "wave",
+      "digest_sha256": "78b1487bae275eca910cccd5019a419733a9b34f96cf06ee407ba49768f07e81"
+    }
+  ]
+}

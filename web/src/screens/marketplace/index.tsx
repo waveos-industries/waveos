@@ -156,6 +156,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
     }
   }
 
+  const catalogVersion = data.marketplace_sources.reduce((sum, src) => sum + src.generation, 0);
+
   useEffect(() => {
     let cancelled = false;
     const run = async () => {
@@ -176,7 +178,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
     return () => {
       cancelled = true;
     };
-  }, [query, category, sourceFilter, data.marketplace_sources.length]);
+  }, [query, category, sourceFilter, data.marketplace_sources.length, catalogVersion]);
 
   async function refreshAll() {
     setBusy(true);

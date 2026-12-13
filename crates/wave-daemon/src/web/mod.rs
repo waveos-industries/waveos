@@ -342,6 +342,31 @@ async fn make_app_with(
     Ok(app)
 }
 
+const MARKETPLACE_RETRY: Duration = Duration::from_secs(60);
+
+async fn keep_marketplace_fresh(host: Arc<ProjectHost>) {
+    let mut ticker = tokio::time::interval(EXTERNAL_CHANGE_POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut checked: Option<(PathBuf, tokio::time::Instant)> = None;
+    loop {
+        ticker.tick().await;
+        let app = host.current();
+        if checked
+            .as_ref()
+            .is_some_and(|(root, at)| *root == app.root && at.elapsed() < MARKETPLACE_RETRY)
+        {
+            continue;
+        }
+        if let Err(error) = app.store.refresh_stale_marketplace().await {
+            eprintln!(
+                "WaveOS: falha ao atualizar o marketplace: {}",
+                app.describe(&error.into()).await
+            );
+        }
+        checked = Some((app.root.clone(), tokio::time::Instant::now()));
+    }
+}
+
 const EXTERNAL_CHANGE_POLL: Duration = Duration::from_secs(2);
 const SNAPSHOT_DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -773,7 +798,7 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         header::CONTENT_SECURITY_POLICY,
         header::HeaderValue::from_static(
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-             img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; \
+             img-src 'self' data: https://raw.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'; \
              base-uri 'none'; form-action 'self'",
         ),
     );
@@ -959,6 +984,7 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     };
     let host = ProjectHost::new(app.clone());
     let scheduler = tokio::spawn(catalog::scheduler(app.clone()));
+    let marketplace = tokio::spawn(keep_marketplace_fresh(host.clone()));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let stopped = Arc::new(Notify::new());
     let signal = stopped.clone();
@@ -977,6 +1003,7 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
         .with_graceful_shutdown(async move { stopped.notified().await })
         .await;
     scheduler.abort();
+    marketplace.abort();
     watcher.abort();
     let final_app = host.current();
     Engine::new(

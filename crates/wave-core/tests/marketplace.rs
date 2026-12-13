@@ -4,7 +4,7 @@
 )]
 
 use wave_core::{
-    marketplace::{BrowseQuery, SourceKind},
+    marketplace::{BrowseQuery, DEFAULT_CATALOG_URL, SourceKind},
     store::Store,
 };
 
@@ -108,9 +108,9 @@ async fn v3_and_plugin_sources_paginate_search_and_preserve_cache_when_unavailab
             .is_err()
     );
 
-    let results = store.refresh_marketplace().await.unwrap();
-    assert_eq!(results.len(), 2);
-    assert!(results.iter().all(|r| r.ok));
+    for name in ["official-feed", "team-plugins"] {
+        assert!(store.refresh_marketplace_source(name).await.unwrap().ok);
+    }
 
     let page1 = store
         .browse_marketplace(&BrowseQuery {
@@ -121,7 +121,6 @@ async fn v3_and_plugin_sources_paginate_search_and_preserve_cache_when_unavailab
         .unwrap();
     assert_eq!(page1.total, 4);
     assert_eq!(page1.items.len(), 2);
-    assert!(!page1.stale);
     let cursor = page1.next_cursor.clone().unwrap();
 
     let page2 = store
@@ -172,11 +171,12 @@ async fn v3_and_plugin_sources_paginate_search_and_preserve_cache_when_unavailab
         .remove_marketplace_source("team-plugins")
         .await
         .unwrap();
-    assert_eq!(store.marketplace_sources().await.unwrap().len(), 1);
+    let left = store.marketplace_sources().await.unwrap();
+    assert!(left.iter().all(|source| source.name != "team-plugins"));
 }
 
 #[tokio::test]
-async fn seeds_local_catalog_and_previews_github_package() {
+async fn local_feed_resolves_packages_and_icons() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -205,14 +205,23 @@ async fn seeds_local_catalog_and_previews_github_package() {
     }
 
     let store = Store::open(dir.path()).await.unwrap();
-    let sources = store.marketplace_sources().await.unwrap();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].name, "waveos-catalog");
-    assert_eq!(sources[0].kind, SourceKind::Feed);
-    assert_eq!(sources[0].entries, 19);
+    store
+        .add_marketplace_source(
+            "local-copy",
+            SourceKind::Custom,
+            &target_catalog.to_string_lossy(),
+            true,
+        )
+        .await
+        .unwrap();
+    let refreshed = store
+        .refresh_marketplace_source("local-copy")
+        .await
+        .unwrap();
+    assert_eq!(refreshed.entries, 19);
 
     let entry = store
-        .marketplace_entry("waveos-catalog", "github")
+        .marketplace_entry("local-copy", "github")
         .await
         .unwrap();
     let artifact = entry.payload["artifact_url"].as_str().unwrap();
@@ -226,6 +235,10 @@ async fn seeds_local_catalog_and_previews_github_package() {
     )
     .await
     .unwrap();
+    assert_eq!(
+        entry.payload["icon"].as_str(),
+        Some("/api/marketplace/icons/github.svg")
+    );
     assert_eq!(preview.manifest.name, "github");
     assert_eq!(preview.manifest.mcp_servers.len(), 1);
     assert_eq!(preview.manifest.inputs.len(), 1);
@@ -235,7 +248,7 @@ async fn seeds_local_catalog_and_previews_github_package() {
     );
 
     let linear = store
-        .marketplace_entry("waveos-catalog", "linear")
+        .marketplace_entry("local-copy", "linear")
         .await
         .unwrap();
     let linear_artifact = linear.payload["artifact_url"].as_str().unwrap();
@@ -300,24 +313,7 @@ async fn validates_every_official_catalog_package_and_icon() {
 
 #[tokio::test]
 async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let target_v3 = dir.path().join("catalog/v3");
-    std::fs::create_dir_all(&target_v3).unwrap();
-    std::fs::copy(
-        repo_root.join("catalog/v3/extensions.json"),
-        target_v3.join("extensions.json"),
-    )
-    .unwrap();
-    std::fs::copy(
-        repo_root.join("catalog/v3/marketplaces.json"),
-        target_v3.join("marketplaces.json"),
-    )
-    .unwrap();
 
     let store = Store::open(dir.path()).await.unwrap();
     let sources = store.marketplace_sources().await.unwrap();
@@ -340,7 +336,7 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
         .set_marketplace_source_enabled("openai-codex", true)
         .await
         .unwrap();
-    store.ensure_local_catalog(dir.path()).await.unwrap();
+    store.ensure_builtin_marketplaces().await.unwrap();
 
     assert!(
         !store
@@ -378,13 +374,56 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
     assert!(!wave_core::marketplace::source::is_safe_icon_file(
         "evil.exe"
     ));
+}
 
-    let entry = store
-        .marketplace_entry("waveos-catalog", "github")
+#[tokio::test]
+async fn builtin_catalog_is_available_in_any_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+
+    let source = store.marketplace_source("waveos-catalog").await.unwrap();
+    assert_eq!(source.location, DEFAULT_CATALOG_URL);
+    assert_eq!(source.kind, SourceKind::Feed);
+    assert!(source.enabled);
+    assert_eq!(store.marketplace_sources().await.unwrap().len(), 4);
+
+    let database = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE marketplace_sources SET location = '/old' WHERE name = 'waveos-catalog'")
+        .execute(&database)
         .await
         .unwrap();
-    assert_eq!(
-        entry.payload["icon"].as_str(),
-        Some("/api/marketplace/icons/github.svg")
-    );
+    database.close().await;
+    store.ensure_builtin_marketplaces().await.unwrap();
+
+    let moved = store.marketplace_source("waveos-catalog").await.unwrap();
+    assert_eq!(moved.location, DEFAULT_CATALOG_URL);
+}
+
+#[tokio::test]
+async fn published_artifacts_pass_the_installer() {
+    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog");
+    let bytes = std::fs::read(catalog.join("v3/feed.json")).unwrap();
+    let feed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let root = tempfile::tempdir().unwrap();
+
+    for entry in feed["entries"].as_array().unwrap() {
+        let id = entry["entry_id"].as_str().unwrap();
+        let version = entry["version"].as_str().unwrap();
+        let artifact = catalog.join(format!("artifacts/{id}-v{version}.tar.gz"));
+        let preview = wave_core::extensions::lifecycle::preview_install(
+            root.path(),
+            &wave_core::extensions::lifecycle::PreviewRequest {
+                source: artifact.to_string_lossy().into_owned(),
+                tier: wave_core::extensions::trust::Tier::Official,
+                expected_digest: entry["digest_sha256"].as_str().map(str::to_owned),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.manifest.name, id);
+    }
 }

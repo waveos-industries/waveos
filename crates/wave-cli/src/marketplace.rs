@@ -19,6 +19,7 @@ pub async fn run(store: &Store, mut args: Args) -> Result<()> {
                 Some(args.next()?)
             };
             args.finish()?;
+            store.refresh_stale_marketplace().await?;
             let page = store
                 .browse_marketplace(&BrowseQuery {
                     q,
