@@ -220,7 +220,7 @@ impl Manifest {
         Ok(())
     }
 
-    fn validate_transport(&self, transport: &Transport) -> Result<()> {
+    pub(super) fn validate_transport(&self, transport: &Transport) -> Result<()> {
         match transport {
             Transport::Stdio { command, env } => {
                 if command

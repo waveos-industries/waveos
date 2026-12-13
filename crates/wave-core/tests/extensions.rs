@@ -779,3 +779,56 @@ async fn failed_reference_lookup_never_prunes_installed_packages() {
     assert!(package.is_dir(), "installed package was pruned: {error}");
     pool.close().await;
 }
+
+#[test]
+fn claude_manifest_wins_over_a_root_plugin_json() {
+    let dir = tempfile::tempdir().unwrap();
+    create_agent_plugin(dir.path(), "tool", "1.0.0");
+    std::fs::write(
+        dir.path().join("plugin.json"),
+        serde_json::json!({"name": "tool", "version": "1.0.0"}).to_string(),
+    )
+    .unwrap();
+
+    let manifest = extensions::load(dir.path()).unwrap();
+
+    assert_eq!(manifest.mcp_servers.len(), 1);
+}
+
+#[test]
+fn invalid_mcp_server_is_skipped_without_refusing_the_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    create_agent_plugin(dir.path(), "tool", "1.0.0");
+    std::fs::write(
+        dir.path().join(".claude-plugin/plugin.json"),
+        serde_json::json!({
+            "name": "tool",
+            "mcpServers": {
+                "good": {"type": "http", "url": "https://mcp.example/mcp"},
+                "query": {"type": "http", "url": "https://mcp.example/mcp?key=1"},
+                "variable": {"type": "http", "url": "${TOOL_URL}"},
+                "plain": {"type": "http", "url": "http://mcp.example/mcp"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let manifest = extensions::load(dir.path()).unwrap();
+
+    let names: Vec<_> = manifest
+        .mcp_servers
+        .iter()
+        .map(|server| server.name.as_str())
+        .collect();
+    assert_eq!(names, ["good"]);
+    assert_eq!(manifest.skills.len(), 1);
+    for skipped in ["query", "variable", "plain"] {
+        assert!(
+            manifest
+                .diagnostics
+                .iter()
+                .any(|note| note.component == format!("mcpServers.{skipped}"))
+        );
+    }
+}

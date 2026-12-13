@@ -10,8 +10,8 @@ use std::{
 };
 
 pub const CANDIDATES: [&str; 4] = [
-    "plugin.json",
     ".claude-plugin/plugin.json",
+    "plugin.json",
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
 ];
@@ -282,7 +282,7 @@ pub fn load(root: &Path, descriptor: &Path) -> Result<Manifest> {
             .and_then(Value::as_str)
             .unwrap_or_default()
     };
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         schema_version: 1,
         requires_waveos: None,
         resources: Vec::new(),
@@ -298,6 +298,15 @@ pub fn load(root: &Path, descriptor: &Path) -> Result<Manifest> {
         mcp_servers,
         diagnostics: builder.diagnostics,
     };
+    for server in std::mem::take(&mut manifest.mcp_servers) {
+        match manifest.validate_transport(&server.transport) {
+            Ok(()) => manifest.mcp_servers.push(server),
+            Err(error) => manifest.diagnostics.push(Diagnostic {
+                component: format!("mcpServers.{}", server.name),
+                message: format!("Server skipped: {error}"),
+            }),
+        }
+    }
     manifest.validate(&root)?;
     Ok(manifest)
 }
