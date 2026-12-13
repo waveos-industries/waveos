@@ -317,6 +317,38 @@ async fn agent_stderr_is_reported_when_it_exits_before_answering() {
 }
 
 #[tokio::test]
+async fn agent_stderr_written_after_stdout_closes_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("crash.py");
+    std::fs::write(
+        &script,
+        "import os, sys, time\nos.close(1)\ntime.sleep(0.3)\nsys.stderr.write('adapter failed: login required\\n')\nsys.stderr.flush()\n",
+    )
+    .unwrap();
+    let args = vec!["python3".into(), script.to_string_lossy().into_owned()];
+    let error = run(Request {
+        command: &args,
+        cwd: dir.path(),
+        prompt: "test",
+        model: "",
+        approved_tools: &[],
+        mcp_servers: &[],
+        timeout: Duration::from_secs(5),
+        output_limit: 1000,
+        prefer_read_only: false,
+        steer: None,
+        launch: Launch::INHERIT,
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        error.to_string().contains("adapter failed: login required"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn filtered_launch_hides_secrets_from_the_agent_process() {
     use wave_acp::EnvPolicy;
     let dir = tempfile::tempdir().unwrap();

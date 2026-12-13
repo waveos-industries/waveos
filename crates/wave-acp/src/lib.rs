@@ -350,6 +350,7 @@ struct Client {
     child: Child,
     input: Option<ChildStdin>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
+    stderr_reader: Option<tokio::task::JoinHandle<()>>,
     output: BufReader<ChildStdout>,
     sequence: u64,
     text: String,
@@ -442,6 +443,9 @@ impl Client {
         loop {
             let buffer = self.output.fill_buf().await?;
             if buffer.is_empty() {
+                if let Some(reader) = self.stderr_reader.take() {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), reader).await;
+                }
                 let tail = self.stderr_tail();
                 return Err(Error::Protocol(if tail.is_empty() {
                     "Agent closed stdout".into()
@@ -852,7 +856,7 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
             .ok_or_else(|| Error::Protocol("Missing stdout".into()))?,
     );
     let stderr = Arc::new(Mutex::new(VecDeque::new()));
-    if let Some(mut pipe) = child.stderr.take() {
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
         let sink = Arc::clone(&stderr);
         tokio::spawn(async move {
             let mut chunk = [0u8; 4096];
@@ -865,12 +869,13 @@ async fn connect(request: &Request<'_>) -> Result<Connection, Error> {
                 let excess = buffer.len().saturating_sub(STDERR_CAPACITY);
                 buffer.drain(..excess);
             }
-        });
-    }
+        })
+    });
     let mut client = Client {
         child,
         input: Some(input),
         stderr,
+        stderr_reader,
         output,
         sequence: 0,
         text: String::new(),

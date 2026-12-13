@@ -16,6 +16,8 @@ use std::{
 use tokio::sync::mpsc;
 use wave_core::workspace::Lock;
 
+const SHELL_STARTUP_LIMIT: Duration = Duration::from_secs(5);
+
 #[derive(Deserialize)]
 pub(super) struct Open {
     task: Option<String>,
@@ -152,16 +154,21 @@ async fn relay(mut socket: WebSocket, app: Shared, task: Option<String>, mut she
     let mut running: Option<Running> = None;
     let mut stop = app.monitor_stop.subscribe();
     let mut poll = tokio::time::interval(Duration::from_millis(200));
+    let mut ready = false;
+    let startup = tokio::time::sleep(SHELL_STARTUP_LIMIT);
+    tokio::pin!(startup);
     loop {
         tokio::select! {
             _ = until_stopped(&mut stop) => break,
             printed = shell.output.recv() => {
                 let Some(bytes) = printed else { break };
+                ready = true;
                 if socket.send(Message::Binary(bytes.into())).await.is_err() {
                     break;
                 }
             }
-            received = socket.recv() => match received {
+            () = &mut startup, if !ready => ready = true,
+            received = socket.recv(), if ready => match received {
                 Some(Ok(Message::Binary(bytes))) => {
                     if running.is_none() {
                         match permit(&app, task.as_deref()).await {

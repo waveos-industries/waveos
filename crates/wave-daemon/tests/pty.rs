@@ -25,14 +25,28 @@ const SESSION: &str = "fixture-session-0123456789abcdefghijklmnop";
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn isolated(name: &str) -> bool {
+    isolated_with_shell(name, None)
+}
+
+fn isolated_with_shell(name: &str, script: Option<&str>) -> bool {
     if std::env::var("WAVE_PTY_FIXTURE").is_ok() {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
+    let shell = script.map_or_else(
+        || std::path::PathBuf::from("/bin/sh"),
+        |script| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = home.path().join("shell");
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        },
+    );
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("WAVE_PTY_FIXTURE", "1")
-        .env("SHELL", "/bin/sh")
+        .env("SHELL", shell)
         .env("TERM_SESSION_ID", "outer-session")
         .env("HOME", home.path())
         .output()
@@ -264,6 +278,22 @@ async fn writer_lock_is_held_only_while_a_command_runs() {
     read_until(&mut socket, "DONE").await;
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(Lock::acquire(&server.lock_path()).is_ok());
+}
+
+#[tokio::test]
+async fn writer_lock_is_held_when_the_shell_is_slow_to_start() {
+    if !isolated_with_shell(
+        "writer_lock_is_held_when_the_shell_is_slow_to_start",
+        Some("#!/bin/sh\nsleep 1\nexec /bin/sh -i\n"),
+    ) {
+        return;
+    }
+    let server = Server::start().await;
+    let mut socket = server.open().await;
+    type_line(&mut socket, "printf 'GO%s\\n' NOW; sleep 2").await;
+    read_until(&mut socket, "GONOW").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(Lock::acquire(&server.lock_path()).is_err());
 }
 
 #[tokio::test]
