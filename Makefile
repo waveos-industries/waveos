@@ -1,4 +1,4 @@
-.PHONY: toolchain dependencies fmt lint test integration build verify web web-fmt web-lint web-typecheck web-test web-build knip doctor assets-check security hooks-install hooks-uninstall hooks-check release-notes-check release-check workflow-check
+.PHONY: toolchain dependencies fmt lint test integration build verify web web-fmt web-lint web-typecheck web-test web-build knip doctor assets-check security hooks-install hooks-uninstall hooks-check release-notes-check release-check workflow-check catalog
 
 .NOTPARALLEL:
 
@@ -57,6 +57,9 @@ security:
 	bun audit
 	cargo audit --file Cargo.lock
 	cargo deny check advisories bans licenses sources
+
+catalog: toolchain
+	bun scripts/catalog.ts
 
 hooks-install: toolchain
 	bun scripts/workflow.ts hooks-install

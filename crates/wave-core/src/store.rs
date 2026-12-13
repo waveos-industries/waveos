@@ -120,7 +120,7 @@ impl Store {
             cancels: Arc::new(cancels),
             fence: None,
         };
-        store.ensure_local_catalog(root).await?;
+        store.ensure_builtin_marketplaces().await?;
         store.import_agent_documents().await?;
         Ok(store)
     }

@@ -1,6 +1,6 @@
 use super::{
-    BrowsePage, BrowseQuery, CatalogEntry, CatalogSection, DEFAULT_TTL_SECS, MarketplaceSource,
-    RefreshResult, SectionsResponse, SourceKind, source,
+    BrowsePage, BrowseQuery, CatalogEntry, CatalogSection, DEFAULT_CATALOG_URL, DEFAULT_TTL_SECS,
+    MarketplaceSource, RefreshResult, SectionsResponse, SourceKind, source,
 };
 use crate::{
     Error, Result,
@@ -10,12 +10,15 @@ use crate::{
 use sqlx::{Row, sqlite::SqliteRow};
 use std::{
     collections::BTreeMap,
-    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const RESERVED_NAMES: [&str; 2] = ["compozy", "compozy-catalog"];
-const DEFAULT_LOCAL_CATALOG: &str = "waveos-catalog";
+const DEFAULT_CATALOG: &str = "waveos-catalog";
+const PRESETS: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../catalog/v3/marketplaces.json"
+));
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -57,39 +60,42 @@ fn entry_from_row(row: &SqliteRow) -> Result<CatalogEntry> {
 }
 
 impl Store {
-    pub async fn ensure_local_catalog(&self, root: &Path) -> Result<()> {
-        let catalog_dir = root.join("catalog");
-        if catalog_dir.join("v3/extensions.json").is_file() {
-            let location = catalog_dir.to_string_lossy().into_owned();
-            if self
-                .marketplace_source(DEFAULT_LOCAL_CATALOG)
-                .await
-                .is_err()
-            {
-                self.add_marketplace_source(
-                    DEFAULT_LOCAL_CATALOG,
-                    SourceKind::Feed,
-                    &location,
-                    true,
-                )
-                .await?;
-            }
-            self.refresh_marketplace_source(DEFAULT_LOCAL_CATALOG)
+    pub async fn ensure_builtin_marketplaces(&self) -> Result<()> {
+        let presets = source::parse_presets(PRESETS)?;
+        let mut tx = self.writer().begin_with("BEGIN IMMEDIATE").await?;
+        let moved = sqlx::query(
+            "INSERT INTO marketplace_sources (name, kind, location, enabled) VALUES (?, 'feed', ?, 1) ON CONFLICT (name) DO UPDATE SET kind = 'feed', location = excluded.location WHERE location <> excluded.location",
+        )
+        .bind(DEFAULT_CATALOG)
+        .bind(DEFAULT_CATALOG_URL)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved > 0 {
+            sqlx::query("DELETE FROM marketplace_catalog_state WHERE source = ?")
+                .bind(DEFAULT_CATALOG)
+                .execute(&mut *tx)
                 .await?;
         }
-        let presets_file = catalog_dir.join("v3/marketplaces.json");
-        if presets_file.is_file() {
-            let bytes = std::fs::read(&presets_file)?;
-            for preset in source::parse_presets(&bytes)? {
-                if self.marketplace_source(&preset.name).await.is_err() {
-                    self.add_marketplace_source(
-                        &preset.name,
-                        SourceKind::Preset,
-                        &preset.source,
-                        preset.enabled_by_default,
-                    )
-                    .await?;
-                }
+        for preset in presets {
+            sqlx::query(
+                "INSERT INTO marketplace_sources (name, kind, location, enabled) VALUES (?, 'preset', ?, ?) ON CONFLICT (name) DO NOTHING",
+            )
+            .bind(&preset.name)
+            .bind(&preset.source)
+            .bind(i64::from(preset.enabled_by_default))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn refresh_stale_marketplace(&self) -> Result<()> {
+        let now = now_secs();
+        for src in self.marketplace_sources().await? {
+            if src.enabled && now - src.fetched_at > DEFAULT_TTL_SECS {
+                self.refresh_marketplace_source(&src.name).await?;
             }
         }
         Ok(())

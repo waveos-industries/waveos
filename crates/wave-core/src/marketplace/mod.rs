@@ -5,6 +5,8 @@ use crate::{Error, Result, extensions::trust::Tier};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const DEFAULT_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/waveos-industries/waveos/main/catalog/v3/feed.json";
 pub const DEFAULT_TTL_SECS: i64 = 900;
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ERROR_BYTES: usize = 1024;
