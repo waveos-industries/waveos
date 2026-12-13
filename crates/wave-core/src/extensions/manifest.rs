@@ -168,8 +168,7 @@ impl Manifest {
             if !seen.insert(skill.name.as_str()) {
                 return Err(Error::Invalid(format!("Duplicate skill: {}", skill.name)));
             }
-            let directory = confined(&root, &skill.path)?;
-            if !directory.join("SKILL.md").is_file() {
+            if !skill_file(&root, &skill.path)?.is_file() {
                 return Err(Error::Invalid(format!(
                     "Skill {} has no SKILL.md",
                     skill.name
@@ -322,6 +321,16 @@ pub fn render(value: &str, lookup: &mut dyn FnMut(&str) -> Result<String>) -> Re
     }
     output.push_str(rest);
     Ok(output)
+}
+
+pub(crate) fn skill_file(root: &Path, path: &str) -> Result<PathBuf> {
+    let target = confined(root, path)?;
+    let single = target.is_file() && target.extension().is_some_and(|kind| kind == "md");
+    Ok(if single {
+        target
+    } else {
+        target.join("SKILL.md")
+    })
 }
 
 pub fn confined(root: &Path, relative: &str) -> Result<PathBuf> {

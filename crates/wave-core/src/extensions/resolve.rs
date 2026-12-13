@@ -1,5 +1,5 @@
 use super::{
-    manifest::{InputKind, Transport, confined, render},
+    manifest::{InputKind, Transport, render, skill_file},
     oauth,
     registry::{ExtensionRecord, InputValue},
     secrets::{SecretStore, strip_secret_ref},
@@ -142,8 +142,7 @@ async fn resolve_extension(
     }
 
     for skill in &record.manifest.skills {
-        let dir = confined(&root, &skill.path)?;
-        let skill_file = dir.join("SKILL.md");
+        let skill_file = skill_file(&root, &skill.path)?;
         let content = std::fs::read_to_string(&skill_file)?;
         let summary = summarize_skill(&content);
         acc.out.skills.push(ResolvedSkill {

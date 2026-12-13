@@ -13,7 +13,7 @@ use wave_core::{
             self, InstallRequest, PreviewRequest, UpdateRequest, batch_update, install,
             preview_install, remove, update,
         },
-        manifest::{Format, InputKind, Transport},
+        manifest::{Format, InputKind, MAX_SKILLS, Transport},
         resolve::resolve_for_profile,
         runtime::{ExtensionProcess, MAX_RESTART_FAILURES, SubprocessSpec, Supervisor},
         trust::Tier,
@@ -875,4 +875,62 @@ fn user_config_becomes_inputs_used_by_mcp_servers() {
     assert_eq!(env["PROJECT"], "{input:project_id}");
     assert_eq!(env["KEY"], "{input:api_key}");
     assert_eq!(env["OTHER"], "${user_config.undeclared}");
+}
+
+#[test]
+fn commands_are_loaded_as_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    create_agent_plugin(dir.path(), "tool", "1.0.0");
+    std::fs::write(
+        dir.path().join(".claude-plugin/plugin.json"),
+        serde_json::json!({"name": "tool"}).to_string(),
+    )
+    .unwrap();
+    for name in ["review", "lint", "bad name"] {
+        std::fs::write(
+            dir.path().join(format!("commands/{name}.md")),
+            "---\ndescription: Review the change\n---\nReview $ARGUMENTS\n",
+        )
+        .unwrap();
+    }
+
+    let manifest = extensions::load(dir.path()).unwrap();
+
+    let skills: Vec<_> = manifest
+        .skills
+        .iter()
+        .map(|skill| (skill.name.as_str(), skill.path.as_str()))
+        .collect();
+    assert_eq!(
+        skills,
+        [("lint", "skills/lint"), ("review", "commands/review.md")]
+    );
+    assert!(
+        manifest
+            .diagnostics
+            .iter()
+            .any(|note| note.component == "commands")
+    );
+}
+
+#[test]
+fn commands_beyond_the_skill_limit_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    create_agent_plugin(dir.path(), "tool", "1.0.0");
+    std::fs::write(
+        dir.path().join(".claude-plugin/plugin.json"),
+        serde_json::json!({"name": "tool", "commands": ["./more", "one.md", "missing.md"]})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("more")).unwrap();
+    std::fs::write(dir.path().join("one.md"), "One\n").unwrap();
+    for index in 0..MAX_SKILLS {
+        std::fs::write(dir.path().join(format!("more/c{index:03}.md")), "Go\n").unwrap();
+    }
+
+    let manifest = extensions::load(dir.path()).unwrap();
+
+    assert_eq!(manifest.skills.len(), MAX_SKILLS);
+    assert!(manifest.skills.iter().all(|skill| skill.name != "one"));
 }
