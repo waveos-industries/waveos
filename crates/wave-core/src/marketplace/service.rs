@@ -16,8 +16,9 @@ use std::{
 
 const RESERVED_NAMES: [&str; 2] = ["compozy", "compozy-catalog"];
 const DEFAULT_CATALOG: &str = "waveos-catalog";
-const DUPLICATE_PRIORITY: [&str; 3] = [
+const DUPLICATE_PRIORITY: [&str; 4] = [
     DEFAULT_CATALOG,
+    "waveos-plugins",
     "claude-plugins-official",
     "compozy-plugins",
 ];

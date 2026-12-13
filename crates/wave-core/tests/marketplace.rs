@@ -317,7 +317,7 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
 
     let store = Store::open(dir.path()).await.unwrap();
     let sources = store.marketplace_sources().await.unwrap();
-    assert_eq!(sources.len(), 4);
+    assert_eq!(sources.len(), 5);
     let claude = store
         .marketplace_source("claude-plugins-official")
         .await
@@ -385,7 +385,7 @@ async fn builtin_catalog_is_available_in_any_project() {
     assert_eq!(source.location, DEFAULT_CATALOG_URL);
     assert_eq!(source.kind, SourceKind::Feed);
     assert!(source.enabled);
-    assert_eq!(store.marketplace_sources().await.unwrap().len(), 4);
+    assert_eq!(store.marketplace_sources().await.unwrap().len(), 5);
 
     let database = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
@@ -554,4 +554,49 @@ async fn sections_count_every_entry_and_list_official_connectors_first() {
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].total, 206);
     assert_eq!(sections[0].items[0].entry_id, "zzz-official");
+}
+
+#[tokio::test]
+async fn own_plugin_source_keeps_digests_and_beats_other_plugin_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let own = store.marketplace_source("waveos-plugins").await.unwrap();
+    assert_eq!(own.kind, SourceKind::Preset);
+    assert!(own.enabled);
+    assert_eq!(
+        own.location,
+        "https://raw.githubusercontent.com/waveos-industries/plugins/main/marketplace.json"
+    );
+
+    let database = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
+    )
+    .await
+    .unwrap();
+    let feeds = tempfile::tempdir().unwrap();
+    for source in ["waveos-plugins", "claude-plugins-official"] {
+        let file = feeds.path().join(format!("{source}.json"));
+        let plugin = serde_json::json!({
+            "name": "tool",
+            "source": "https://plugins.example/tool.tar.gz",
+            "digest_sha256": "a".repeat(64),
+        });
+        std::fs::write(&file, serde_json::json!({"plugins": [plugin]}).to_string()).unwrap();
+        sqlx::query("UPDATE marketplace_sources SET location = ? WHERE name = ?")
+            .bind(file.to_string_lossy().into_owned())
+            .bind(source)
+            .execute(&database)
+            .await
+            .unwrap();
+        assert!(store.refresh_marketplace_source(source).await.unwrap().ok);
+    }
+    database.close().await;
+
+    let page = store
+        .browse_marketplace(&BrowseQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].source, "waveos-plugins");
+    assert_eq!(page.items[0].digest_sha256, "a".repeat(64));
 }
