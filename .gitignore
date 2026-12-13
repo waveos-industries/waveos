@@ -22,3 +22,6 @@ node_modules/
 id_rsa
 id_ed25519
 credentials.json
+/docs/*
+!/docs/api/
+!/docs/verification.md
