@@ -446,7 +446,11 @@ fn parse_plugin_entries(
             tier: Tier::Community,
             category,
             featured: false,
-            digest_sha256: String::new(),
+            digest_sha256: plugin
+                .get("digest_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             payload,
         });
     }

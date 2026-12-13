@@ -3,6 +3,12 @@
   "generated_at": "2026-12-11T00:00:00Z",
   "entries": [
     {
+      "name": "waveos-plugins",
+      "source": "https://raw.githubusercontent.com/waveos-industries/plugins/main/marketplace.json",
+      "description": "Plugins that install on WaveOS, pinned and published by WaveOS",
+      "default": "on"
+    },
+    {
       "name": "claude-plugins-official",
       "source": "github:anthropics/claude-plugins-official",
       "description": "Anthropic's official Claude Code plugins",
