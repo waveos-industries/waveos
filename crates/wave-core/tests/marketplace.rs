@@ -578,6 +578,7 @@ async fn own_plugin_source_keeps_digests_and_beats_other_plugin_sources() {
         let file = feeds.path().join(format!("{source}.json"));
         let plugin = serde_json::json!({
             "name": "tool",
+            "displayName": "My Tool",
             "source": "https://plugins.example/tool.tar.gz",
             "digest_sha256": "a".repeat(64),
         });
@@ -598,5 +599,7 @@ async fn own_plugin_source_keeps_digests_and_beats_other_plugin_sources() {
         .unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].source, "waveos-plugins");
+    assert_eq!(page.items[0].entry_id, "tool");
+    assert_eq!(page.items[0].name, "My Tool");
     assert_eq!(page.items[0].digest_sha256, "a".repeat(64));
 }

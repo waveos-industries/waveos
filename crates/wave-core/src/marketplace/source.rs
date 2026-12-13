@@ -411,9 +411,15 @@ fn parse_plugin_entries(
         } else {
             raw_source.to_owned()
         };
+        let title = plugin
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(name);
         let mut payload = json!({
             "entry_id": name,
-            "name": name,
+            "name": title,
             "description": description,
             "version": version,
             "format": "agent-plugin",
@@ -440,7 +446,7 @@ fn parse_plugin_entries(
         out.push(CatalogEntry {
             source: source_name.to_owned(),
             entry_id: name.to_owned(),
-            name: name.to_owned(),
+            name: title.to_owned(),
             description,
             version,
             tier: Tier::Community,
