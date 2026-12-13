@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+const SUBFOLDER_MARKER: &str = "#path=";
 const MAX_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TREE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 2_000;
@@ -41,6 +42,16 @@ impl Cache {
         source: &str,
         expected_artifact_digest: Option<&str>,
     ) -> Result<StagedArtifact> {
+        let (source, subfolder) =
+            match source.split_once(SUBFOLDER_MARKER) {
+                Some((source, path)) => (
+                    source,
+                    Some(archive_relative(Path::new(path))?.ok_or_else(|| {
+                        Error::Invalid("Extension subfolder cannot be empty".into())
+                    })?),
+                ),
+                None => (source, None),
+            };
         let payload = match local_path(source) {
             Some(local) => Payload::Local(local),
             None => Payload::Archive(download(source).await?),
@@ -49,7 +60,13 @@ impl Cache {
         let staging_dir = self.staging_dir.clone();
         let expected = expected_artifact_digest.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
-            stage_blocking(&store_dir, &staging_dir, payload, expected.as_deref())
+            stage_blocking(
+                &store_dir,
+                &staging_dir,
+                payload,
+                expected.as_deref(),
+                subfolder.as_deref(),
+            )
         })
         .await
         .map_err(|error| Error::Invalid(format!("Extension staging task failed: {error}")))?
@@ -123,12 +140,13 @@ fn stage_blocking(
     staging_dir: &Path,
     payload: Payload,
     expected_artifact_digest: Option<&str>,
+    subfolder: Option<&Path>,
 ) -> Result<StagedArtifact> {
     fs::create_dir_all(store_dir)?;
     fs::create_dir_all(staging_dir)?;
     let stage_path = staging_dir.join(format!("stage-{}", nonce()));
     fs::create_dir_all(&stage_path)?;
-    let result = populate(&stage_path, payload, expected_artifact_digest).and_then(
+    let result = populate(&stage_path, payload, expected_artifact_digest, subfolder).and_then(
         |(content_root, artifact_digest)| commit(store_dir, &content_root, artifact_digest),
     );
     match (result, remove_if_present(&stage_path)) {
@@ -145,11 +163,12 @@ fn populate(
     stage_path: &Path,
     payload: Payload,
     expected_artifact_digest: Option<&str>,
+    subfolder: Option<&Path>,
 ) -> Result<(PathBuf, String)> {
     let local = match payload {
         Payload::Archive(bytes) => {
             let digest = verify_digest(&bytes, expected_artifact_digest)?;
-            return Ok((extract_archive(&bytes, stage_path)?, digest));
+            return Ok((extract_archive(&bytes, stage_path, subfolder)?, digest));
         }
         Payload::Local(local) => local,
     };
@@ -162,7 +181,12 @@ fn populate(
     if local.is_file() {
         let bytes = read_bounded(&local)?;
         let digest = verify_digest(&bytes, expected_artifact_digest)?;
-        return Ok((extract_archive(&bytes, stage_path)?, digest));
+        return Ok((extract_archive(&bytes, stage_path, subfolder)?, digest));
+    }
+    if subfolder.is_some() {
+        return Err(Error::Invalid(
+            "A subfolder can only be selected inside an archive".into(),
+        ));
     }
     if let Some(expected) = expected_artifact_digest {
         let actual = hash_tree(&local)?;
@@ -236,12 +260,21 @@ fn verify_digest(bytes: &[u8], expected: Option<&str>) -> Result<String> {
     Ok(actual)
 }
 
-fn extract_archive(bytes: &[u8], stage_path: &Path) -> Result<PathBuf> {
+fn extract_archive(bytes: &[u8], stage_path: &Path, subfolder: Option<&Path>) -> Result<PathBuf> {
     let raw_dir = stage_path.join("raw");
     let clean_dir = stage_path.join("tree");
     fs::create_dir_all(&raw_dir)?;
-    unpack_bounded(bytes, &raw_dir)?;
-    let source_root = unwrap_single_dir(&raw_dir)?;
+    unpack_bounded(bytes, &raw_dir, subfolder)?;
+    let mut source_root = unwrap_single_dir(&raw_dir)?;
+    if let Some(subfolder) = subfolder {
+        source_root = source_root.join(subfolder);
+        if !source_root.is_dir() {
+            return Err(Error::Invalid(format!(
+                "Extension subfolder not found: {}",
+                subfolder.display()
+            )));
+        }
+    }
     let mut stats = CopyStats::default();
     copy_dir_safe(&source_root, &clean_dir, &mut stats)?;
     Ok(clean_dir)
@@ -251,10 +284,14 @@ fn corrupt(error: std::io::Error) -> Error {
     Error::Invalid(format!("Failed to extract extension archive: {error}"))
 }
 
-fn unpack_bounded(bytes: &[u8], destination: &Path) -> Result<()> {
+fn unpack_bounded(bytes: &[u8], destination: &Path, subfolder: Option<&Path>) -> Result<()> {
     use std::io::Read;
     let decoder = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(decoder.take(MAX_ARCHIVE_STREAM_BYTES));
+    let stream_limit = match subfolder {
+        Some(_) => MAX_ARCHIVE_STREAM_BYTES * 8,
+        None => MAX_ARCHIVE_STREAM_BYTES,
+    };
+    let mut archive = tar::Archive::new(decoder.take(stream_limit));
     let mut files = 0usize;
     let mut total = 0u64;
     for entry in archive.entries().map_err(corrupt)? {
@@ -270,6 +307,13 @@ fn unpack_bounded(bytes: &[u8], destination: &Path) -> Result<()> {
         let Some(relative) = archive_relative(&path)? else {
             continue;
         };
+        if let Some(subfolder) = subfolder {
+            let mut below_top = relative.components();
+            below_top.next();
+            if !below_top.as_path().starts_with(subfolder) {
+                continue;
+            }
+        }
         let target = destination.join(&relative);
         match kind {
             tar::EntryType::Directory => fs::create_dir_all(&target)?,
@@ -498,6 +542,32 @@ mod tests {
             .unwrap()
             .next()
             .is_none()
+    }
+
+    #[tokio::test]
+    async fn stages_only_the_requested_subfolder_of_an_archive() {
+        let archive = gzip(|builder| {
+            raw_name(builder, b"repo-abc/link", tar::EntryType::Symlink);
+            file(builder, "repo-abc/README.md", 0o644, b"other");
+            file(builder, "repo-abc/plugins/a/plugin.json", 0o644, b"{}");
+            file(builder, "repo-abc/plugins/b/plugin.json", 0o644, b"{}");
+        });
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("repo.tar.gz");
+        fs::write(&path, archive).unwrap();
+        let cache = Cache::new(root.path());
+        let source = |sub: &str| format!("{}#path={sub}", path.display());
+
+        let staged = cache.stage(&source("plugins/a"), None).await.unwrap();
+
+        let names: Vec<_> = fs::read_dir(&staged.path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["plugin.json"]);
+        assert!(cache.stage(&source("plugins/missing"), None).await.is_err());
+        assert!(cache.stage(&source("../plugins/a"), None).await.is_err());
+        assert!(staging_is_empty(root.path()));
     }
 
     #[tokio::test]
