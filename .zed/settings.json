@@ -1,0 +1,72 @@
+{
+  "languages": {
+    "TypeScript": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "bunx",
+          "arguments": [
+            "--no-install",
+            "oxfmt",
+            "--stdin-filepath={buffer_path}"
+          ]
+        }
+      }
+    },
+    "TSX": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "bunx",
+          "arguments": [
+            "--no-install",
+            "oxfmt",
+            "--stdin-filepath={buffer_path}"
+          ]
+        }
+      }
+    },
+    "JavaScript": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "bunx",
+          "arguments": [
+            "--no-install",
+            "oxfmt",
+            "--stdin-filepath={buffer_path}"
+          ]
+        }
+      }
+    },
+    "CSS": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "bunx",
+          "arguments": [
+            "--no-install",
+            "oxfmt",
+            "--stdin-filepath={buffer_path}"
+          ]
+        }
+      }
+    },
+    "HTML": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "bunx",
+          "arguments": [
+            "--no-install",
+            "oxfmt",
+            "--stdin-filepath={buffer_path}"
+          ]
+        }
+      }
+    },
+    "JSON": {
+      "format_on_save": "off"
+    }
+  }
+}

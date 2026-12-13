@@ -427,3 +427,131 @@ async fn published_artifacts_pass_the_installer() {
         assert_eq!(preview.manifest.name, id);
     }
 }
+
+#[tokio::test]
+async fn combined_view_keeps_the_best_installable_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let database = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
+    )
+    .await
+    .unwrap();
+    let feeds = tempfile::tempdir().unwrap();
+    for (source, names) in [
+        ("waveos-catalog", vec![("airtable", true)]),
+        (
+            "claude-plugins-official",
+            vec![
+                ("airtable", false),
+                ("amplitude", false),
+                ("buildkite", false),
+                ("canva", true),
+            ],
+        ),
+        (
+            "compozy-plugins",
+            vec![
+                ("airtable", true),
+                ("amplitude", true),
+                ("buildkite", false),
+                ("canva", true),
+            ],
+        ),
+    ] {
+        let plugins: Vec<_> = names
+            .iter()
+            .map(|(name, installable)| {
+                let origin = if *installable {
+                    format!("https://plugins.example/{name}.tar.gz")
+                } else {
+                    String::new()
+                };
+                serde_json::json!({"name": name, "source": origin})
+            })
+            .collect();
+        let file = feeds.path().join(format!("{source}.json"));
+        std::fs::write(&file, serde_json::json!({"plugins": plugins}).to_string()).unwrap();
+        sqlx::query("UPDATE marketplace_sources SET location = ? WHERE name = ?")
+            .bind(file.to_string_lossy().into_owned())
+            .bind(source)
+            .execute(&database)
+            .await
+            .unwrap();
+        assert!(store.refresh_marketplace_source(source).await.unwrap().ok);
+    }
+    database.close().await;
+
+    let listed = |source: Option<&str>| {
+        let store = store.clone();
+        let query = BrowseQuery {
+            source: source.map(str::to_owned),
+            ..BrowseQuery::default()
+        };
+        async move {
+            let page = store.browse_marketplace(&query).await.unwrap();
+            page.items
+                .into_iter()
+                .map(|entry| format!("{}/{}", entry.source, entry.entry_id))
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        listed(None).await,
+        [
+            "waveos-catalog/airtable",
+            "compozy-plugins/amplitude",
+            "claude-plugins-official/buildkite",
+            "claude-plugins-official/canva"
+        ]
+    );
+    assert_eq!(listed(Some("compozy-plugins")).await.len(), 4);
+
+    store
+        .set_marketplace_source_enabled("claude-plugins-official", false)
+        .await
+        .unwrap();
+    assert!(
+        listed(None)
+            .await
+            .contains(&"compozy-plugins/canva".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn sections_count_every_entry_and_list_official_connectors_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let database = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
+    )
+    .await
+    .unwrap();
+    let feeds = tempfile::tempdir().unwrap();
+    let many: Vec<String> = (0..205).map(|index| format!("plugin-{index:03}")).collect();
+    for (source, names) in [
+        ("waveos-catalog", vec!["zzz-official".to_owned()]),
+        ("compozy-plugins", many),
+    ] {
+        let plugins: Vec<_> = names
+            .iter()
+            .map(|name| serde_json::json!({"name": name}))
+            .collect();
+        let file = feeds.path().join(format!("{source}.json"));
+        std::fs::write(&file, serde_json::json!({"plugins": plugins}).to_string()).unwrap();
+        sqlx::query("UPDATE marketplace_sources SET location = ? WHERE name = ?")
+            .bind(file.to_string_lossy().into_owned())
+            .bind(source)
+            .execute(&database)
+            .await
+            .unwrap();
+        assert!(store.refresh_marketplace_source(source).await.unwrap().ok);
+    }
+    database.close().await;
+
+    let sections = store.marketplace_sections(6).await.unwrap().sections;
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].total, 206);
+    assert_eq!(sections[0].items[0].entry_id, "zzz-official");
+}
