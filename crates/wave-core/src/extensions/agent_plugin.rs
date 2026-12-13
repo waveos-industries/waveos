@@ -51,7 +51,12 @@ impl Builder {
                 return output;
             };
             let name = &after[..end];
-            if name == ROOT_VARIABLE {
+            let configured = name
+                .strip_prefix("user_config.")
+                .filter(|key| self.inputs.contains_key(*key));
+            if let Some(key) = configured {
+                output.push_str(&format!("{{input:{key}}}"));
+            } else if name == ROOT_VARIABLE {
                 output.push_str("{root}");
             } else if validate_env_name(name).is_ok() {
                 self.inputs
@@ -75,6 +80,40 @@ impl Builder {
         }
         output.push_str(rest);
         output
+    }
+
+    fn user_config(&mut self, document: &Map<String, Value>) {
+        let Some(Value::Object(fields)) = document.get("userConfig") else {
+            return;
+        };
+        for (key, field) in fields {
+            if validate_id(key).is_err() {
+                self.note(
+                    "userConfig",
+                    format!("Field {key} has an invalid name; skipped"),
+                );
+                continue;
+            }
+            let flag = |name: &str| field.get(name).and_then(Value::as_bool) == Some(true);
+            let kind = if flag("sensitive") {
+                InputKind::Secret
+            } else if field.get("type").and_then(Value::as_str) == Some("boolean") {
+                InputKind::Boolean
+            } else {
+                InputKind::String
+            };
+            let label = field.get("title").and_then(Value::as_str).unwrap_or(key);
+            self.inputs.insert(
+                key.clone(),
+                InputSpec {
+                    id: key.clone(),
+                    label: label.to_owned(),
+                    kind,
+                    required: flag("required"),
+                    default_env: None,
+                },
+            );
+        }
     }
 
     fn strings(
@@ -274,6 +313,7 @@ pub fn load(root: &Path, descriptor: &Path) -> Result<Manifest> {
             builder.note(component, "Not loaded by WaveOS");
         }
     }
+    builder.user_config(document);
     let skills = builder.skills(document)?;
     let mcp_servers = builder.servers(document)?;
     let text = |key: &str| {
