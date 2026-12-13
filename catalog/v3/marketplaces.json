@@ -9,18 +9,6 @@
       "default": "on"
     },
     {
-      "name": "claude-plugins-official",
-      "source": "github:anthropics/claude-plugins-official",
-      "description": "Anthropic's official Claude Code plugins",
-      "default": "on"
-    },
-    {
-      "name": "compozy-plugins",
-      "source": "https://github.com/compozy/plugins",
-      "description": "Curated app plugins with categories",
-      "default": "on"
-    },
-    {
       "name": "openai-codex",
       "source": "github:openai/codex",
       "description": "OpenAI's Codex plugin marketplace",

@@ -16,12 +16,8 @@ use std::{
 
 const RESERVED_NAMES: [&str; 2] = ["compozy", "compozy-catalog"];
 const DEFAULT_CATALOG: &str = "waveos-catalog";
-const DUPLICATE_PRIORITY: [&str; 4] = [
-    DEFAULT_CATALOG,
-    "waveos-plugins",
-    "claude-plugins-official",
-    "compozy-plugins",
-];
+const DUPLICATE_PRIORITY: [&str; 2] = [DEFAULT_CATALOG, "waveos-plugins"];
+const RETIRED_PRESETS: [&str; 2] = ["claude-plugins-official", "compozy-plugins"];
 const PRESETS: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../catalog/v3/marketplaces.json"
@@ -81,6 +77,12 @@ impl Store {
         if moved > 0 {
             sqlx::query("DELETE FROM marketplace_catalog_state WHERE source = ?")
                 .bind(DEFAULT_CATALOG)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for name in RETIRED_PRESETS {
+            sqlx::query("DELETE FROM marketplace_sources WHERE kind = 'preset' AND name = ?")
+                .bind(name)
                 .execute(&mut *tx)
                 .await?;
         }
