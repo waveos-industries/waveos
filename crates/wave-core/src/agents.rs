@@ -2,7 +2,7 @@ use crate::{
     Error, Result,
     config::{Config, Model, Transport},
     domain::Tier,
-    extensions::{manifest::confined, registry::ALL_PROFILES},
+    extensions::{manifest::skill_file, registry::ALL_PROFILES},
     store::{Store, validate_id},
 };
 use serde::{Deserialize, Serialize};
@@ -322,7 +322,7 @@ impl AgentService {
                 .find(|skill| skill.name == name)
                 .ok_or_else(missing)?;
             let root = Path::new(&record.root_path).canonicalize()?;
-            let content = std::fs::read(confined(&root, &skill.path)?.join("SKILL.md"))?;
+            let content = std::fs::read(skill_file(&root, &skill.path)?)?;
             resources.push(ResourceDigest {
                 reference: reference.clone(),
                 digest: format!("{:x}", Sha256::digest(&content)),

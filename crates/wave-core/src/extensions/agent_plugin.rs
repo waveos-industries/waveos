@@ -1,5 +1,5 @@
 use super::manifest::{
-    Diagnostic, Format, InputKind, InputSpec, Manifest, McpServer, Skill, Transport,
+    Diagnostic, Format, InputKind, InputSpec, MAX_SKILLS, Manifest, McpServer, Skill, Transport,
     validate_env_name,
 };
 use crate::{Error, Result, store::validate_id};
@@ -15,7 +15,7 @@ pub const CANDIDATES: [&str; 4] = [
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
 ];
-const IGNORED: [&str; 3] = ["commands", "agents", "hooks"];
+const IGNORED: [&str; 2] = ["agents", "hooks"];
 const ROOT_VARIABLE: &str = "CLAUDE_PLUGIN_ROOT";
 const MAX_DOCUMENT_BYTES: u64 = 1_000_000;
 
@@ -269,6 +269,68 @@ impl Builder {
         Ok(skills)
     }
 
+    fn commands(&mut self, document: &Map<String, Value>, skills: &mut Vec<Skill>) {
+        let declared: Vec<&str> = match document.get("commands") {
+            None => vec!["commands"],
+            Some(Value::String(path)) => vec![path],
+            Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+            Some(_) => {
+                self.note("commands", "Only paths are supported; skipped");
+                return;
+            }
+        };
+        let mut files = Vec::new();
+        for path in declared {
+            let relative = path.trim_start_matches("./").trim_end_matches('/');
+            let Ok(target) = super::manifest::confined(&self.root, relative) else {
+                if document.contains_key("commands") {
+                    self.note("commands", format!("Command path not found: {path}"));
+                }
+                continue;
+            };
+            if target.is_file() {
+                files.push(relative.to_owned());
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&target) else {
+                continue;
+            };
+            let mut children: Vec<_> = entries
+                .filter_map(std::result::Result::ok)
+                .filter(|entry| entry.path().is_file())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .map(|child| format!("{relative}/{child}"))
+                .collect();
+            children.sort();
+            files.extend(children);
+        }
+        for file in files {
+            let Some(stem) = file.strip_suffix(".md") else {
+                continue;
+            };
+            let name = stem.rsplit('/').next().unwrap_or(stem);
+            if validate_id(name).is_err() {
+                self.note(
+                    "commands",
+                    format!("Command {name} has an invalid name; skipped"),
+                );
+            } else if skills.iter().any(|skill| skill.name == name) {
+                self.note(
+                    "commands",
+                    format!("Command {name} repeats a skill; skipped"),
+                );
+            } else if skills.len() >= MAX_SKILLS {
+                self.note("commands", "Too many skills and commands; the rest skipped");
+                return;
+            } else {
+                skills.push(Skill {
+                    name: name.to_owned(),
+                    path: file,
+                });
+            }
+        }
+    }
+
     fn push_skill(&mut self, skills: &mut Vec<Skill>, relative: &str) {
         let name = relative.rsplit('/').next().unwrap_or(relative);
         if validate_id(name).is_err() {
@@ -314,7 +376,8 @@ pub fn load(root: &Path, descriptor: &Path) -> Result<Manifest> {
         }
     }
     builder.user_config(document);
-    let skills = builder.skills(document)?;
+    let mut skills = builder.skills(document)?;
+    builder.commands(document, &mut skills);
     let mcp_servers = builder.servers(document)?;
     let text = |key: &str| {
         document
