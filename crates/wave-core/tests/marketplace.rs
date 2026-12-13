@@ -317,20 +317,14 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
 
     let store = Store::open(dir.path()).await.unwrap();
     let sources = store.marketplace_sources().await.unwrap();
-    assert_eq!(sources.len(), 3);
+    assert_eq!(sources.len(), 2);
     let own = store.marketplace_source("waveos-plugins").await.unwrap();
     assert_eq!(own.kind, SourceKind::Preset);
     assert!(own.enabled);
-    let codex = store.marketplace_source("openai-codex").await.unwrap();
-    assert_eq!(codex.kind, SourceKind::Preset);
-    assert!(!codex.enabled);
+    assert!(store.marketplace_source("openai-codex").await.is_err());
 
     store
         .set_marketplace_source_enabled("waveos-plugins", false)
-        .await
-        .unwrap();
-    store
-        .set_marketplace_source_enabled("openai-codex", true)
         .await
         .unwrap();
     store.ensure_builtin_marketplaces().await.unwrap();
@@ -338,13 +332,6 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
     assert!(
         !store
             .marketplace_source("waveos-plugins")
-            .await
-            .unwrap()
-            .enabled
-    );
-    assert!(
-        store
-            .marketplace_source("openai-codex")
             .await
             .unwrap()
             .enabled
@@ -357,6 +344,7 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
     .unwrap();
     for (name, kind) in [
         ("claude-plugins-official", "preset"),
+        ("openai-codex", "preset"),
         ("compozy-plugins", "custom"),
     ] {
         sqlx::query("INSERT INTO marketplace_sources (name, kind, location) VALUES (?, ?, ?)")
@@ -375,6 +363,7 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
             .await
             .is_err()
     );
+    assert!(store.marketplace_source("openai-codex").await.is_err());
     assert!(store.marketplace_source("compozy-plugins").await.is_ok());
 
     assert_eq!(
@@ -409,7 +398,7 @@ async fn builtin_catalog_is_available_in_any_project() {
     assert_eq!(source.location, DEFAULT_CATALOG_URL);
     assert_eq!(source.kind, SourceKind::Feed);
     assert!(source.enabled);
-    assert_eq!(store.marketplace_sources().await.unwrap().len(), 3);
+    assert_eq!(store.marketplace_sources().await.unwrap().len(), 2);
 
     let database = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),

@@ -17,7 +17,7 @@ use std::{
 const RESERVED_NAMES: [&str; 2] = ["compozy", "compozy-catalog"];
 const DEFAULT_CATALOG: &str = "waveos-catalog";
 const DUPLICATE_PRIORITY: [&str; 2] = [DEFAULT_CATALOG, "waveos-plugins"];
-const RETIRED_PRESETS: [&str; 2] = ["claude-plugins-official", "compozy-plugins"];
+const RETIRED_PRESETS: [&str; 3] = ["claude-plugins-official", "compozy-plugins", "openai-codex"];
 const PRESETS: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../catalog/v3/marketplaces.json"
