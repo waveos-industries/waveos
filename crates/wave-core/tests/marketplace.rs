@@ -317,19 +317,16 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
 
     let store = Store::open(dir.path()).await.unwrap();
     let sources = store.marketplace_sources().await.unwrap();
-    assert_eq!(sources.len(), 5);
-    let claude = store
-        .marketplace_source("claude-plugins-official")
-        .await
-        .unwrap();
-    assert_eq!(claude.kind, SourceKind::Preset);
-    assert!(claude.enabled);
+    assert_eq!(sources.len(), 3);
+    let own = store.marketplace_source("waveos-plugins").await.unwrap();
+    assert_eq!(own.kind, SourceKind::Preset);
+    assert!(own.enabled);
     let codex = store.marketplace_source("openai-codex").await.unwrap();
     assert_eq!(codex.kind, SourceKind::Preset);
     assert!(!codex.enabled);
 
     store
-        .set_marketplace_source_enabled("claude-plugins-official", false)
+        .set_marketplace_source_enabled("waveos-plugins", false)
         .await
         .unwrap();
     store
@@ -340,7 +337,7 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
 
     assert!(
         !store
-            .marketplace_source("claude-plugins-official")
+            .marketplace_source("waveos-plugins")
             .await
             .unwrap()
             .enabled
@@ -352,6 +349,33 @@ async fn seeds_preset_marketplaces_and_preserves_user_toggles() {
             .unwrap()
             .enabled
     );
+
+    let database = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
+    )
+    .await
+    .unwrap();
+    for (name, kind) in [
+        ("claude-plugins-official", "preset"),
+        ("compozy-plugins", "custom"),
+    ] {
+        sqlx::query("INSERT INTO marketplace_sources (name, kind, location) VALUES (?, ?, ?)")
+            .bind(name)
+            .bind(kind)
+            .bind("https://github.com/example/plugins")
+            .execute(&database)
+            .await
+            .unwrap();
+    }
+    database.close().await;
+    store.ensure_builtin_marketplaces().await.unwrap();
+    assert!(
+        store
+            .marketplace_source("claude-plugins-official")
+            .await
+            .is_err()
+    );
+    assert!(store.marketplace_source("compozy-plugins").await.is_ok());
 
     assert_eq!(
         wave_core::marketplace::source::resolve_remote_url("https://github.com/compozy/plugins")
@@ -385,7 +409,7 @@ async fn builtin_catalog_is_available_in_any_project() {
     assert_eq!(source.location, DEFAULT_CATALOG_URL);
     assert_eq!(source.kind, SourceKind::Feed);
     assert!(source.enabled);
-    assert_eq!(store.marketplace_sources().await.unwrap().len(), 5);
+    assert_eq!(store.marketplace_sources().await.unwrap().len(), 3);
 
     let database = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join(".waveos/state.db")),
@@ -439,24 +463,13 @@ async fn combined_view_keeps_the_best_installable_copy() {
     .unwrap();
     let feeds = tempfile::tempdir().unwrap();
     for (source, names) in [
-        ("waveos-catalog", vec![("airtable", true)]),
         (
-            "claude-plugins-official",
-            vec![
-                ("airtable", false),
-                ("amplitude", false),
-                ("buildkite", false),
-                ("canva", true),
-            ],
+            "waveos-catalog",
+            vec![("airtable", true), ("amplitude", false)],
         ),
         (
-            "compozy-plugins",
-            vec![
-                ("airtable", true),
-                ("amplitude", true),
-                ("buildkite", false),
-                ("canva", true),
-            ],
+            "waveos-plugins",
+            vec![("airtable", true), ("amplitude", true), ("canva", false)],
         ),
     ] {
         let plugins: Vec<_> = names
@@ -501,21 +514,19 @@ async fn combined_view_keeps_the_best_installable_copy() {
         listed(None).await,
         [
             "waveos-catalog/airtable",
-            "compozy-plugins/amplitude",
-            "claude-plugins-official/buildkite",
-            "claude-plugins-official/canva"
+            "waveos-plugins/amplitude",
+            "waveos-plugins/canva"
         ]
     );
-    assert_eq!(listed(Some("compozy-plugins")).await.len(), 4);
+    assert_eq!(listed(Some("waveos-plugins")).await.len(), 3);
 
     store
-        .set_marketplace_source_enabled("claude-plugins-official", false)
+        .set_marketplace_source_enabled("waveos-plugins", false)
         .await
         .unwrap();
-    assert!(
-        listed(None)
-            .await
-            .contains(&"compozy-plugins/canva".to_owned())
+    assert_eq!(
+        listed(None).await,
+        ["waveos-catalog/airtable", "waveos-catalog/amplitude"]
     );
 }
 
@@ -532,7 +543,7 @@ async fn sections_count_every_entry_and_list_official_connectors_first() {
     let many: Vec<String> = (0..205).map(|index| format!("plugin-{index:03}")).collect();
     for (source, names) in [
         ("waveos-catalog", vec!["zzz-official".to_owned()]),
-        ("compozy-plugins", many),
+        ("waveos-plugins", many),
     ] {
         let plugins: Vec<_> = names
             .iter()
@@ -557,7 +568,7 @@ async fn sections_count_every_entry_and_list_official_connectors_first() {
 }
 
 #[tokio::test]
-async fn own_plugin_source_keeps_digests_and_beats_other_plugin_sources() {
+async fn own_plugin_source_keeps_digests_and_display_names() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).await.unwrap();
     let own = store.marketplace_source("waveos-plugins").await.unwrap();
@@ -574,7 +585,7 @@ async fn own_plugin_source_keeps_digests_and_beats_other_plugin_sources() {
     .await
     .unwrap();
     let feeds = tempfile::tempdir().unwrap();
-    for source in ["waveos-plugins", "claude-plugins-official"] {
+    for source in ["waveos-plugins"] {
         let file = feeds.path().join(format!("{source}.json"));
         let plugin = serde_json::json!({
             "name": "tool",
