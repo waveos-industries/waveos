@@ -13,7 +13,7 @@ use wave_core::{
             self, InstallRequest, PreviewRequest, UpdateRequest, batch_update, install,
             preview_install, remove, update,
         },
-        manifest::Format,
+        manifest::{Format, InputKind, Transport},
         resolve::resolve_for_profile,
         runtime::{ExtensionProcess, MAX_RESTART_FAILURES, SubprocessSpec, Supervisor},
         trust::Tier,
@@ -831,4 +831,48 @@ fn invalid_mcp_server_is_skipped_without_refusing_the_plugin() {
                 .any(|note| note.component == format!("mcpServers.{skipped}"))
         );
     }
+}
+
+#[test]
+fn user_config_becomes_inputs_used_by_mcp_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    create_agent_plugin(dir.path(), "tool", "1.0.0");
+    std::fs::write(
+        dir.path().join(".claude-plugin/plugin.json"),
+        serde_json::json!({
+            "name": "tool",
+            "userConfig": {
+                "project_id": {"type": "string", "title": "Project", "required": true},
+                "api_key": {"type": "string", "sensitive": true}
+            },
+            "mcpServers": {
+                "db": {
+                    "command": "npx",
+                    "env": {
+                        "PROJECT": "${user_config.project_id}",
+                        "KEY": "${user_config.api_key}",
+                        "OTHER": "${user_config.undeclared}"
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let manifest = extensions::load(dir.path()).unwrap();
+
+    let project = manifest.input("project_id").unwrap();
+    assert_eq!(project.label, "Project");
+    assert_eq!(project.kind, InputKind::String);
+    assert!(project.required);
+    let key = manifest.input("api_key").unwrap();
+    assert_eq!(key.kind, InputKind::Secret);
+    assert!(!key.required);
+    let Transport::Stdio { env, .. } = &manifest.mcp_servers[0].transport else {
+        panic!("expected a stdio server");
+    };
+    assert_eq!(env["PROJECT"], "{input:project_id}");
+    assert_eq!(env["KEY"], "{input:api_key}");
+    assert_eq!(env["OTHER"], "${user_config.undeclared}");
 }
