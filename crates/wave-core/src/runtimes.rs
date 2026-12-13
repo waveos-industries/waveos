@@ -35,13 +35,6 @@ pub struct PiSettings {
     pub api: Option<String>,
 }
 
-#[cfg(target_os = "linux")]
-const ANTIGRAVITY_COMMAND: &[&str] = &["agy_acp_server.par", "--uid="];
-#[cfg(target_os = "windows")]
-const ANTIGRAVITY_COMMAND: &[&str] = &["agy_acp_server.exe"];
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-const ANTIGRAVITY_COMMAND: &[&str] = &["agy_acp_server.par"];
-
 const PRESETS: &[Preset] = &[
     Preset {
         id: "claude",
@@ -151,11 +144,11 @@ const PRESETS: &[Preset] = &[
     Preset {
         id: "antigravity",
         name: "Google Antigravity",
-        command: ANTIGRAVITY_COMMAND,
+        command: &["agy", "acp"],
         pass_env: &[],
         auth_method: Some("oauth-personal"),
         auth_status: &[],
-        login_hint: "agy",
+        login_hint: "agy login",
         model_flag: None,
         pi: None,
     },
