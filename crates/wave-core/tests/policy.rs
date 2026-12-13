@@ -319,11 +319,11 @@ fn gateway_presets_materialize_pi_settings_without_writing_the_key() {
 }
 
 #[test]
-fn antigravity_preset_authenticates_over_acp_and_has_a_platform_command() {
+fn antigravity_preset_authenticates_over_acp() {
     use wave_core::config::Config;
     let config: Config = toml::from_str("[models.deep]\nruntime = \"agy\"\n").unwrap();
     config.validate().unwrap();
     let launch = config.launch(&config.models.deep);
-    assert!(launch.command[0].starts_with("agy_acp_server"));
+    assert_eq!(launch.command, ["agy", "acp"]);
     assert_eq!(launch.auth_method.as_deref(), Some("oauth-personal"));
 }
