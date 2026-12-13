@@ -10,8 +10,8 @@ use std::{
 };
 
 pub const CANDIDATES: [&str; 4] = [
-    "plugin.json",
     ".claude-plugin/plugin.json",
+    "plugin.json",
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
 ];
