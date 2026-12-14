@@ -18,7 +18,8 @@ main() {
   esac
 
   work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
+  stage=""
+  trap 'rm -rf "$work" ${stage:+"$stage"}' EXIT
 
   curl -fsSL "$base/SHA256SUMS.txt" -o "$work/SHA256SUMS.txt"
   line="$(grep -- "-$target\.tar\.gz\$" "$work/SHA256SUMS.txt")" || fail "no release archive for $target"
@@ -32,11 +33,16 @@ main() {
   fi
   [ "${actual%% *}" = "$expected" ] || fail "checksum mismatch for $archive"
 
-  tar -xzf "$work/$archive" -C "$work" wave wave-daemon
   mkdir -p "$bin_dir"
+  stage="$(mktemp -d "$bin_dir/.wave-install.XXXXXX")"
+  tar -xzf "$work/$archive" -C "$stage" wave wave-daemon
   for name in wave wave-daemon; do
-    mv -f "$work/$name" "$bin_dir/$name"
-    chmod 755 "$bin_dir/$name"
+    chmod 755 "$stage/$name"
+    "$stage/$name" --version >/dev/null ||
+      fail "the downloaded $name does not run here; nothing was installed (Linux needs glibc 2.34 or newer, musl is not supported)"
+  done
+  for name in wave wave-daemon; do
+    mv -f "$stage/$name" "$bin_dir/$name"
   done
 
   echo "Installed $("$bin_dir/wave" --version) in $bin_dir"

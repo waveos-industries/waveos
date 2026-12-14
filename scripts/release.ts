@@ -125,6 +125,13 @@ function smoke(archive: string, version: string): void {
       throw new Error('Packaged daemon smoke failed.');
   });
 }
+export function archiveStage(archivePath: string, stage: string, files = inventory): void {
+  execFileSync('tar', ['-czf', archivePath, '-C', stage, ...files], {
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+    timeout: 900_000,
+    stdio: 'inherit',
+  });
+}
 function pack(version: string, output: string, publishable: boolean): void {
   const metadata = identity(version, publishable);
   const body = notes(version, metadata.commit, publishable);
@@ -141,7 +148,7 @@ function pack(version: string, output: string, publishable: boolean): void {
     const archivePath = join(directory, archive);
     if (existsSync(archivePath))
       throw new Error('Output already exists; preserve it or use a new output directory.');
-    run('tar', ['-czf', archivePath, '-C', stage, ...inventory]);
+    archiveStage(archivePath, stage);
     smoke(archivePath, version);
     const receipt: Receipt = { ...metadata, archive, sha256: digest(archivePath) };
     writeFileSync(
