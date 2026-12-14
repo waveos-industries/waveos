@@ -184,3 +184,64 @@ async fn worktree_changes_are_isolated_from_main_checkout() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn a_task_worktree_can_be_recreated_after_it_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.txt"), "base").unwrap();
+    let identity = [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+    ];
+    for args in [
+        vec!["init", "--quiet"],
+        vec!["add", "file.txt"],
+        [identity.as_slice(), &["commit", "-m", "initial"]].concat(),
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let workspace = Workspace::acquire(dir.path(), "TASK-1", WorkspaceMode::Worktree)
+        .await
+        .unwrap();
+    let path = workspace.path.clone();
+    std::fs::write(path.join("file.txt"), "task").unwrap();
+    assert!(
+        Command::new("git")
+            .args(identity)
+            .args(["commit", "-am", "task work"])
+            .current_dir(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    drop(workspace);
+    Workspace::remove_worktree(dir.path(), "TASK-1")
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    let again = Workspace::acquire(dir.path(), "TASK-1", WorkspaceMode::Worktree)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(again.path.join("file.txt")).unwrap(),
+        "task"
+    );
+    drop(again);
+    std::fs::remove_dir_all(&path).unwrap();
+    assert!(
+        Workspace::acquire(dir.path(), "TASK-1", WorkspaceMode::Worktree)
+            .await
+            .is_ok()
+    );
+}

@@ -39,6 +39,7 @@ use wave_core::{ErrorKind, config::Config, engine::Engine, store::Store};
 pub(super) struct ProjectHost {
     router: std::sync::RwLock<Router>,
     active: std::sync::RwLock<Shared>,
+    retired: std::sync::Mutex<Vec<std::sync::Weak<App>>>,
     session: Arc<Session>,
     port: u16,
     changes: Arc<watch::Sender<u64>>,
@@ -51,6 +52,7 @@ impl ProjectHost {
         let host = Arc::new(Self {
             router: std::sync::RwLock::new(initial_router),
             active: std::sync::RwLock::new(app.clone()),
+            retired: std::sync::Mutex::new(Vec::new()),
             session: app.session.clone(),
             port: app.port,
             changes: app.changes.clone(),
@@ -137,9 +139,38 @@ impl ProjectHost {
             };
             *router = next_router;
         }
+        {
+            let mut retired = match self.retired.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            retired.retain(|app| app.strong_count() > 0);
+            retired.push(Arc::downgrade(&old));
+        }
         old.stop_monitor();
         notify(&self.changes);
         Ok(())
+    }
+
+    pub(super) async fn stop_runs(&self) {
+        let current = self.current();
+        current.begin_shutdown();
+        let mut apps: Vec<Shared> = match self.retired.lock() {
+            Ok(guard) => guard.iter().filter_map(std::sync::Weak::upgrade).collect(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect(),
+        };
+        apps.push(current);
+        for app in apps {
+            let jobs: Vec<_> = app.runs.lock().await.drain().map(|(_, job)| job).collect();
+            for job in jobs {
+                job.abort();
+                let _ = job.await;
+            }
+        }
     }
 }
 
@@ -949,6 +980,7 @@ impl Drop for PrivateFile {
 
 pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     let root = root.canonicalize()?;
+    wave_core::project::state_dir(&root)?;
     let _lock = wave_core::workspace::Lock::acquire(&root.join(".waveos/locks/web.lock"))?;
     let token = wave_core::security::random_token()?;
     let _token_file = PrivateFile::create(root.join(".waveos/web.token"), &token)?;
@@ -960,7 +992,14 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     )
     .recover()
     .await?;
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    let listener = match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await
+    {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => anyhow::bail!(
+            "Port {port} is already in use; choose another one with wave ui --port PORT"
+        ),
+        Err(error) => return Err(error.into()),
+    };
     let address = format!("http://127.0.0.1:{port}/?auth={token}");
     println!("WaveOS · {address}");
     let _launcher = if open {
@@ -983,21 +1022,21 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
         None
     };
     let host = ProjectHost::new(app.clone());
-    let scheduler = tokio::spawn(catalog::scheduler(app.clone()));
+    let scheduler = tokio::spawn(catalog::scheduler(host.clone()));
     let marketplace = tokio::spawn(keep_marketplace_fresh(host.clone()));
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let signal = crate::shutdown_signal()?;
     let stopped = Arc::new(Notify::new());
-    let signal = stopped.clone();
+    let notify_stopped = stopped.clone();
     let shutdown_host = host.clone();
+    let mut shutdown = host.shutdown.subscribe();
+    drop(app);
     let watcher = tokio::spawn(async move {
-        tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate.recv()=>{}}
-        let current = shutdown_host.current();
-        current.begin_shutdown();
-        for (_, job) in current.runs.lock().await.drain() {
-            job.abort();
-            let _ = job.await;
+        tokio::select! {
+            _ = signal => {}
+            _ = until_stopped(&mut shutdown) => {}
         }
-        signal.notify_one();
+        shutdown_host.stop_runs().await;
+        notify_stopped.notify_one();
     });
     let result = axum::serve(listener, host.outer_router())
         .with_graceful_shutdown(async move { stopped.notified().await })
@@ -1006,6 +1045,7 @@ pub async fn serve(root: PathBuf, port: u16, open: bool) -> Result<()> {
     marketplace.abort();
     watcher.abort();
     let final_app = host.current();
+    final_app.store.ensure_current_schema().await?;
     Engine::new(
         final_app.root.clone(),
         Config::load(&final_app.root)?,
@@ -1120,6 +1160,77 @@ pub(super) mod tests {
             .unwrap();
         assert!(changed.contains("TASK-SSE"));
         app.begin_shutdown();
+    }
+
+    async fn second_project() -> tempfile::TempDir {
+        let second = tempfile::tempdir().unwrap();
+        std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(second.path())
+            .output()
+            .unwrap();
+        wave_core::project::init(second.path()).await.unwrap();
+        second
+    }
+
+    #[tokio::test]
+    async fn scheduler_runs_the_schedules_of_the_active_project() {
+        let (_first, app) = fixture_app().await;
+        let host = ProjectHost::new(app);
+        let scheduler = tokio::spawn(catalog::scheduler(host.clone()));
+        let second = second_project().await;
+        host.switch_to(second.path().canonicalize().unwrap())
+            .await
+            .unwrap();
+        let active = host.current();
+        active
+            .store
+            .put_document(
+                "schedules",
+                "NIGHTLY",
+                &json!({"id":"NIGHTLY","title":"Nightly","task_id":"MISSING","interval_secs":60,"enabled":true,"max_runs":1,"remaining_micros":100,"runs":0,"next_run":0,"last_error":null}),
+            )
+            .await
+            .unwrap();
+        let mut fired = false;
+        for _ in 0..50 {
+            let schedule = active
+                .store
+                .document("schedules", "NIGHTLY")
+                .await
+                .unwrap()
+                .unwrap();
+            if !schedule["last_error"].is_null() {
+                fired = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        scheduler.abort();
+        active.begin_shutdown();
+        assert!(fired);
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_runs_left_in_a_previous_project() {
+        let (_first, app) = fixture_app().await;
+        let host = ProjectHost::new(app.clone());
+        let second = second_project().await;
+        host.switch_to(second.path().canonicalize().unwrap())
+            .await
+            .unwrap();
+        let marker = Arc::new(());
+        let (held, alive) = (app.clone(), marker.clone());
+        let job = tokio::spawn(async move {
+            let _held = (held, alive);
+            std::future::pending::<()>().await;
+        });
+        app.runs.lock().await.insert("LATE".into(), job);
+        drop(app);
+        tokio::time::timeout(Duration::from_secs(5), host.stop_runs())
+            .await
+            .unwrap();
+        assert_eq!(Arc::strong_count(&marker), 1);
     }
 
     #[tokio::test]

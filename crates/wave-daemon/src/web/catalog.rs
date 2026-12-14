@@ -308,13 +308,20 @@ pub(super) async fn github_hook(
     }
 }
 
-pub(super) async fn scheduler(app: Shared) {
+pub(super) async fn scheduler(host: Arc<ProjectHost>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut shutdown = host.shutdown.subscribe();
     loop {
         tokio::select! {
-            _ = app.stopped() => break,
+            _ = super::until_stopped(&mut shutdown) => break,
             _ = ticker.tick() => {}
+        }
+        let app = host.current();
+        if let Err(error) = app.store.ensure_current_schema().await {
+            eprintln!("WaveOS: {error}");
+            app.begin_shutdown();
+            break;
         }
         if let Err(error) = tick(&app).await {
             eprintln!("WaveOS: falha no agendador: {}", app.describe(&error).await);

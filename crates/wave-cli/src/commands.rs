@@ -95,12 +95,40 @@ Verification is an argv array. Shell execution requires an explicit sh -c.
 Paid execution requires configuration. ACP defaults to strict-budget refusal.
 "#;
 
+const COMMANDS: &[&str] = &[
+    "config",
+    "daemon",
+    "board",
+    "status",
+    "overview",
+    "events",
+    "budget",
+    "approve",
+    "recover",
+    "agent",
+    "automation",
+    "instance",
+    "memory",
+    "delegate",
+    "handoff",
+    "loop",
+    "connection",
+    "session",
+    "task",
+    "profile",
+    "runtime",
+    "extension",
+    "marketplace",
+    "plan",
+];
+
 pub async fn error_redactor(raw: Vec<String>) -> Redactor {
     let root = match Args(raw).option("root") {
         Ok(Some(root)) => Some(PathBuf::from(root)),
         Ok(None) => std::env::current_dir().ok(),
         Err(_) => None,
-    };
+    }
+    .map(|root| project::discover_root(&root));
     let Some(config) = root
         .as_deref()
         .and_then(|root| Config::load(root).ok().map(|config| (root, config)))
@@ -124,7 +152,11 @@ pub async fn execute(raw: Vec<String>) -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or(std::env::current_dir()?)
         .canonicalize()?;
-    if args.flag("help") || args.0.first().is_some_and(|s| s == "-h") || args.0.is_empty() {
+    let root = project::discover_root(&root);
+    if args.flag("help")
+        || args.0.first().is_some_and(|s| s == "-h" || s == "help")
+        || args.0.is_empty()
+    {
         print!("{HELP}");
         return Ok(());
     }
@@ -164,7 +196,17 @@ pub async fn execute(raw: Vec<String>) -> Result<()> {
         }
         return wave_daemon::web::serve(root, port, open).await;
     }
-    let config = Config::load(&root).context("Run wave init in this Git repository first")?;
+    if !COMMANDS.contains(&command.as_str()) {
+        bail!("Unknown command: {command}; see wave --help");
+    }
+    if !root.join("waveos.toml").exists() {
+        bail!(
+            "No WaveOS project found in {}; run wave init in this Git repository first",
+            root.display()
+        );
+    }
+    let config = Config::load(&root)
+        .with_context(|| format!("Cannot load {}", root.join("waveos.toml").display()))?;
     if command == "config" {
         return configure(&root, args, config);
     }
@@ -395,6 +437,7 @@ async fn task_command(
                 store.save(&task).await?;
             }
             if background {
+                ipc::ping(root).await?;
                 println!(
                     "{}",
                     ipc::request(root, json!({"method":"run","id":id})).await?
@@ -948,9 +991,13 @@ async fn daemon(root: &Path, mut args: Args) -> Result<()> {
             ipc::request(root, json!({"method":"shutdown"})).await?
         ),
         "start" => {
-            if ipc::request(root, json!({"method":"ping"})).await.is_ok() {
-                println!("Daemon already running");
-                return Ok(());
+            match ipc::ping(root).await {
+                Ok(_) => {
+                    println!("Daemon already running");
+                    return Ok(());
+                }
+                Err(error @ wave_core::Error::Conflict(_)) => return Err(error.into()),
+                Err(_) => {}
             }
             let executable = std::env::current_exe()?.with_file_name("wave-daemon");
             if !executable.exists() {
@@ -958,17 +1005,30 @@ async fn daemon(root: &Path, mut args: Args) -> Result<()> {
                     "Build both binaries with cargo build --workspace before starting the daemon"
                 );
             }
+            let log_path = project::state_dir(root)?.join("daemon.log");
+            let log = {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&log_path)?
+            };
             let mut child = std::process::Command::new(executable)
                 .arg("--root")
                 .arg(root)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(log)
                 .spawn()?;
             for _ in 0..100 {
                 if let Some(status) = child.try_wait()? {
+                    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
                     bail!(
-                        "Daemon exited with {status}; run wave-daemon --root PATH in the foreground for diagnostics"
+                        "Daemon exited with {status}: {}; see {}",
+                        log.trim(),
+                        log_path.display()
                     );
                 }
                 if ipc::request(root, json!({"method":"ping"})).await.is_ok() {
@@ -978,7 +1038,7 @@ async fn daemon(root: &Path, mut args: Args) -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             let _ = child.kill();
-            bail!("Daemon did not become ready");
+            bail!("Daemon did not become ready; see {}", log_path.display());
         }
         _ => bail!("Unknown daemon command: {action}"),
     }

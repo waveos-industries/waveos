@@ -15,11 +15,12 @@ pub async fn init(root: &Path) -> Result<()> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(text.as_bytes())?;
     }
-    std::fs::create_dir_all(root.join(".waveos/tasks"))?;
+    let state = state_dir(&root)?;
+    std::fs::create_dir_all(state.join("tasks"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.join(".waveos"), std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o700))?;
     }
     let ignore = root.join(".gitignore");
     let existing = if ignore.exists() {
@@ -39,6 +40,25 @@ pub async fn init(root: &Path) -> Result<()> {
     }
     Store::open(&root).await?.close().await;
     Ok(())
+}
+
+pub fn state_dir(root: &Path) -> Result<std::path::PathBuf> {
+    let directory = root.join(".waveos");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(&directory)?;
+    Ok(directory)
+}
+
+pub fn discover_root(start: &Path) -> std::path::PathBuf {
+    start
+        .ancestors()
+        .find(|directory| {
+            directory.join("waveos.toml").is_file() || directory.join(".git").exists()
+        })
+        .unwrap_or(start)
+        .to_path_buf()
 }
 
 pub async fn export_tasks(root: &Path, store: &Store) -> Result<()> {
@@ -146,10 +166,17 @@ fn load_registry() -> Result<RegistryFile> {
 }
 
 fn save_registry(file: &RegistryFile) -> Result<()> {
-    let path = registry_path()?;
+    write_registry(&registry_path()?, file)
+}
+
+fn write_registry(path: &Path, file: &RegistryFile) -> Result<()> {
     let json = serde_json::to_string_pretty(file).map_err(|e| Error::Invalid(e.to_string()))?;
-    std::fs::write(&path, json)?;
-    Ok(())
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = std::fs::write(&temporary, json).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    Ok(written?)
 }
 
 fn project_id_for(canonical: &Path) -> String {
@@ -281,4 +308,63 @@ pub fn unregister_project(id: &str, active_root: &Path) -> Result<()> {
         return Err(Error::NotFound("Projeto não encontrado".into()));
     }
     save_registry(&reg)
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "Fixture setup errors must fail the test"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_writes_replace_the_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        std::fs::write(&path, r#"{"projects":[]}"#).unwrap();
+        let reader = std::fs::File::open(&path).unwrap();
+        let file = RegistryFile {
+            projects: vec![StoredProject {
+                id: "proj-1".into(),
+                name: "one".into(),
+                path: "/srv/one".into(),
+            }],
+        };
+        write_registry(&path, &file).unwrap();
+        let before = std::io::read_to_string(reader).unwrap();
+        assert_eq!(before, r#"{"projects":[]}"#);
+        let saved: RegistryFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.projects[0].id, "proj-1");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn opening_a_configured_project_keeps_state_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("waveos.toml"),
+            toml::to_string_pretty(&Config::default()).unwrap(),
+        )
+        .unwrap();
+        Store::open(dir.path()).await.unwrap().close().await;
+        let mode = std::fs::metadata(dir.path().join(".waveos"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn project_root_is_found_from_a_subdirectory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let nested = dir.path().join("src/deep");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(discover_root(&nested), dir.path());
+        let loose = tempfile::tempdir().unwrap();
+        assert_eq!(discover_root(loose.path()), loose.path());
+    }
 }

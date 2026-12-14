@@ -36,7 +36,7 @@ pub(super) async fn writer_lock(
         let task = app.store.get(id).await?;
         if task.mode == Some(wave_core::domain::WorkspaceMode::Worktree) && task.workspace.is_some()
         {
-            format!("worktree-{id}.lock")
+            format!("worktree-{}.lock", workspace_key(&task))
         } else {
             "branch.lock".into()
         }
@@ -246,6 +246,10 @@ pub(super) async fn diff(
     ))
 }
 
+fn workspace_key(task: &wave_core::domain::Task) -> &str {
+    task.workspace_key.as_deref().unwrap_or(&task.id)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CommitInput {
@@ -262,8 +266,12 @@ pub(super) async fn commit_worktree(
     if task.state.active() {
         return Err(conflict("Aguarde a tarefa terminar antes de fazer commit na worktree").into());
     }
-    let sha =
-        wave_core::workspace::Workspace::commit_worktree(&app.root, &id, &input.message).await?;
+    let sha = wave_core::workspace::Workspace::commit_worktree(
+        &app.root,
+        workspace_key(&task),
+        &input.message,
+    )
+    .await?;
     app.store
         .record(
             &id,
@@ -284,7 +292,7 @@ pub(super) async fn remove_worktree(
     if task.state.active() {
         return Err(conflict("Não é possível remover a worktree de uma tarefa em execução").into());
     }
-    wave_core::workspace::Workspace::remove_worktree(&app.root, &id).await?;
+    wave_core::workspace::Workspace::remove_worktree(&app.root, workspace_key(&task)).await?;
     task.workspace = None;
     app.store.save(&task).await?;
     app.notify_change();
