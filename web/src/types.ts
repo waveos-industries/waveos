@@ -503,3 +503,13 @@ export interface MemoryNote {
   content: string;
   selected: boolean;
 }
+
+export type Accent = 'orange' | 'emerald' | 'teal';
+export interface MeInput {
+  name: string;
+  email: string;
+  accent: Accent;
+}
+export interface Me extends MeInput {
+  joined_at: number;
+}

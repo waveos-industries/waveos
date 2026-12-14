@@ -12,7 +12,19 @@ const labels: Record<AgentState, string> = {
   paused: 'Pausado',
 };
 
-export function Avatar({ id, state, size = 40 }: { id: string; state: AgentState; size?: number }) {
+export function Avatar({
+  id,
+  state,
+  size = 40,
+  color,
+  label,
+}: {
+  id: string;
+  state: AgentState;
+  size?: number;
+  color?: string;
+  label?: string;
+}) {
   const seed = [...id].reduce(
     (hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0,
     2166136261
@@ -24,12 +36,12 @@ export function Avatar({ id, state, size = 40 }: { id: string; state: AgentState
       width={size}
       height={size}
       role="img"
-      aria-label={labels[state]}
+      aria-label={label ?? labels[state]}
     >
       <g className="avatar-body">
         <path
           d={crests[Math.floor(seed / colors.length) % crests.length]}
-          fill={colors[seed % colors.length]}
+          fill={color ?? colors[seed % colors.length]}
         />
         <circle className="avatar-eye" cx="15" cy="21" r="3.2" />
         <circle className="avatar-eye" cx="25" cy="21" r="3.2" />
