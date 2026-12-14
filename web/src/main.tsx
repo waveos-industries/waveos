@@ -1,7 +1,7 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app';
-import { MeProvider, useMeState } from './components/me';
+import { MeProvider, storedAccent, useMeState } from './components/me';
 import { Boarding } from './screens/boarding';
 import './styles.css';
 
@@ -38,6 +38,7 @@ function Root() {
   return me ? <App /> : <Boarding save={save} />;
 }
 
+document.documentElement.dataset.accent = storedAccent();
 const root = document.getElementById('root');
 if (!root) throw new Error('Elemento raiz ausente');
 createRoot(root).render(

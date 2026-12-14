@@ -90,6 +90,11 @@ export function useMe(): { me: Me; save: MeState['save'] } {
   return { me, save };
 }
 
+export function storedAccent(): Accent {
+  const saved = typeof localStorage === 'undefined' ? null : localStorage.getItem('waveos.accent');
+  return saved === 'emerald' || saved === 'teal' ? saved : 'orange';
+}
+
 function accentColor(accent: Accent): string {
   return accents.find(([id]) => id === accent)?.[2] ?? accents[0][2];
 }

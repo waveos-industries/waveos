@@ -7,6 +7,7 @@ use std::{
 
 const NAME_LIMIT: usize = 60;
 const EMAIL_LIMIT: usize = 254;
+static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +48,9 @@ pub fn save(path: &Path, input: MeInput, now: i64) -> Result<Me> {
     let email = input.email.trim();
     valid_name(name)?;
     valid_email(email)?;
+    let _saving = SAVING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let me = Me {
         name: name.to_owned(),
         email: email.to_owned(),
@@ -167,6 +171,38 @@ mod tests {
         std::fs::write(&file, "{").unwrap();
         save(&file, input("Ana", ""), 5).unwrap();
         assert_eq!(load(&file).unwrap().joined_at, 5);
+    }
+
+    #[test]
+    fn concurrent_saves_keep_a_valid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::sync::Arc::new(dir.path().join("me.json"));
+        let workers: Vec<_> = (0..32)
+            .map(|index| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    let accent = if index % 2 == 0 {
+                        Accent::Teal
+                    } else {
+                        Accent::Emerald
+                    };
+                    save(
+                        &file,
+                        MeInput {
+                            name: "Ana".into(),
+                            email: String::new(),
+                            accent,
+                        },
+                        1,
+                    )
+                })
+            })
+            .collect();
+        for worker in workers {
+            assert!(worker.join().unwrap().is_ok());
+        }
+        assert!(load(&file).is_some());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

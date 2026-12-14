@@ -146,6 +146,7 @@ export function App() {
   const { me, save: saveMe } = useMe();
   const [pendingAccent, setPendingAccent] = useState<Accent | null>(null);
   const accent = pendingAccent ?? me.accent;
+  const [settingsVisit, setSettingsVisit] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -369,7 +370,7 @@ export function App() {
   }
 
   async function chooseAccent(id: Accent) {
-    if (id === me.accent) return;
+    if (id === me.accent || pendingAccent) return;
     setPendingAccent(id);
     try {
       await saveMe({ name: me.name, email: me.email, accent: id });
@@ -453,7 +454,7 @@ export function App() {
       case 'budget':
         return <Budget data={data} open={open} />;
       case 'settings':
-        return <Settings data={data} />;
+        return <Settings key={settingsVisit} data={data} />;
     }
   }
 
@@ -572,7 +573,10 @@ export function App() {
           className="icon-button person-crest-button"
           aria-label={`Abrir Você · ${me.name}`}
           title={me.name}
-          onClick={() => navigate('settings')}
+          onClick={() => {
+            setSettingsVisit(previous => previous + 1);
+            navigate('settings');
+          }}
         >
           <PersonCrest me={me} size={26} />
         </button>

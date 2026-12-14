@@ -2,16 +2,11 @@ import { ArrowRight } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api/api';
 import { ErrorBox, Field, WaveMark } from '../components/components';
-import { PersonCrest, accents } from '../components/me';
+import { PersonCrest, accents, storedAccent } from '../components/me';
 import { Wave } from '../components/wave';
-import type { Accent, MeInput } from '../types';
+import type { MeInput } from '../types';
 
 const swell = [0.12, 0.3, 0.55, 0.85, 1, 0.7, 0.45, 0.65, 0.9, 0.6, 0.35, 0.18];
-
-function savedAccent(): Accent {
-  const saved = typeof localStorage === 'undefined' ? null : localStorage.getItem('waveos.accent');
-  return saved === 'emerald' || saved === 'teal' ? saved : 'orange';
-}
 
 export function MeFields({
   value,
@@ -71,7 +66,7 @@ export function Boarding({ save }: { save: (input: MeInput) => Promise<void> }) 
   const [value, setValue] = useState<MeInput>(() => ({
     name: '',
     email: '',
-    accent: savedAccent(),
+    accent: storedAccent(),
   }));
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -125,7 +120,7 @@ export function Boarding({ save }: { save: (input: MeInput) => Promise<void> }) 
           value={value}
           autoFocus
           onChange={next => {
-            setTouched(true);
+            if (next.name !== value.name || next.email !== value.email) setTouched(true);
             setValue(next);
           }}
         />

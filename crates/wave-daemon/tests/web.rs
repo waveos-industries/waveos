@@ -1648,3 +1648,28 @@ async fn suggestion_is_empty_without_git_identity() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(data, serde_json::json!({ "name": "", "email": "" }));
 }
+
+#[tokio::test]
+async fn me_reports_disk_failures_in_portuguese() {
+    if rerun_in_temp_home("me_reports_disk_failures_in_portuguese") {
+        return;
+    }
+    let (_root, app) = app().await;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    std::fs::create_dir_all(home.join(".waveos/me.json/blocked")).unwrap();
+    let (status, data) = call(
+        &app,
+        "PUT",
+        "/api/me",
+        Some(r#"{"name":"Ana","accent":"teal"}"#),
+    )
+    .await;
+    assert!(status.is_server_error(), "{status} {data}");
+    assert!(
+        data["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Não foi possível salvar o perfil"),
+        "{data}"
+    );
+}

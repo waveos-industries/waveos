@@ -19,7 +19,11 @@ pub(super) async fn save(Json(input): Json<wave_core::me::MeInput>) -> ApiResult
         wave_core::me::save(&wave_core::me::path()?, input, now)
     })
     .await
-    .map_err(|error| anyhow::anyhow!("Falha ao salvar o perfil: {error}"))??;
+    .map_err(|error| anyhow::anyhow!("Falha ao salvar o perfil: {error}"))?
+    .map_err(|error| match error.kind() {
+        ErrorKind::Invalid => anyhow::Error::from(error),
+        _ => anyhow::Error::from(error).context("Não foi possível salvar o perfil"),
+    })?;
     Ok(Json(json!({ "me": me })))
 }
 

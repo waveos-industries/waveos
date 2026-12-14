@@ -30,7 +30,7 @@ import { spendSeries, usd, type DaySpend } from '../utils/model';
 import { useNow } from '../components/wave';
 import { PersonCrest, useMe } from '../components/me';
 import { MeFields } from './boarding';
-import type { Snapshot, Task } from '../types';
+import type { Accent, Snapshot, Task } from '../types';
 
 export function Settings({ data }: { data: Snapshot }) {
   const [section, setSection] = useState<'me' | 'general' | 'profiles' | 'mcp' | 'marketplace'>(
@@ -841,13 +841,17 @@ export function PlanDialog({ close }: { close: () => void }) {
 
 function MeSection() {
   const { me, save } = useMe();
-  const [value, setValue] = useState(() => ({ name: me.name, email: me.email, accent: me.accent }));
+  const [draft, setDraft] = useState<{ name: string; email: string; accent: Accent | null }>(
+    () => ({ name: me.name, email: me.email, accent: null })
+  );
+  const value = { ...draft, accent: draft.accent ?? me.accent };
   return (
     <AsyncForm
       label="Salvar"
       icon={Save}
       submit={async () => {
         await save(value);
+        setDraft(previous => ({ ...previous, accent: null }));
         toast('Seus dados foram salvos', 'success');
       }}
     >
@@ -859,7 +863,12 @@ function MeSection() {
             <small>A bordo desde {new Date(me.joined_at * 1000).toLocaleDateString('pt-BR')}</small>
           </span>
         </div>
-        <MeFields value={value} onChange={setValue} />
+        <MeFields
+          value={value}
+          onChange={next =>
+            setDraft({ ...next, accent: next.accent === me.accent ? null : next.accent })
+          }
+        />
       </section>
     </AsyncForm>
   );
