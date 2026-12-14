@@ -6,6 +6,7 @@ mod files;
 mod instances;
 mod loops;
 mod marketplace;
+mod me;
 mod observe;
 mod profiles;
 mod projects;
@@ -598,6 +599,8 @@ fn routes(app: Shared) -> Router {
             get(connections::inspect).delete(connections::disconnect),
         )
         .route("/api/profiles", get(profiles::list).post(profiles::create))
+        .route("/api/me", get(me::show).put(me::save))
+        .route("/api/me/suggestion", get(me::suggestion))
         .route("/api/projects", get(projects::list).post(projects::import))
         .route("/api/projects/{id}/activate", post(projects::activate))
         .route(

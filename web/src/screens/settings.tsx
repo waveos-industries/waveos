@@ -13,6 +13,7 @@ import {
   Sparkles,
   Store,
   Trash2,
+  UserRound,
   Users,
 } from 'lucide-react';
 import { api, useResource } from '../api/api';
@@ -27,10 +28,14 @@ import {
 } from '../components/components';
 import { spendSeries, usd, type DaySpend } from '../utils/model';
 import { useNow } from '../components/wave';
-import type { Snapshot, Task } from '../types';
+import { PersonCrest, useMe } from '../components/me';
+import { MeFields } from './boarding';
+import type { Accent, Snapshot, Task } from '../types';
 
 export function Settings({ data }: { data: Snapshot }) {
-  const [section, setSection] = useState<'general' | 'profiles' | 'mcp' | 'marketplace'>('general');
+  const [section, setSection] = useState<'me' | 'general' | 'profiles' | 'mcp' | 'marketplace'>(
+    'me'
+  );
   const [saved, setSaved] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
 
@@ -38,6 +43,7 @@ export function Settings({ data }: { data: Snapshot }) {
     {
       label: 'Geral',
       items: [
+        { id: 'me' as const, title: 'Você', icon: UserRound },
         { id: 'general' as const, title: 'Políticas e orçamento', icon: SlidersHorizontal },
         { id: 'profiles' as const, title: 'Perfis', icon: Users },
       ],
@@ -87,6 +93,7 @@ export function Settings({ data }: { data: Snapshot }) {
             }
           />
           <ErrorBox message={sectionError} />
+          {section === 'me' && <MeSection />}
           {section === 'general' && (
             <>
               {saved && (
@@ -829,5 +836,40 @@ export function PlanDialog({ close }: { close: () => void }) {
         )}
       </AsyncForm>
     </Dialog>
+  );
+}
+
+function MeSection() {
+  const { me, save } = useMe();
+  const [draft, setDraft] = useState<{ name: string; email: string; accent: Accent | null }>(
+    () => ({ name: me.name, email: me.email, accent: null })
+  );
+  const value = { ...draft, accent: draft.accent ?? me.accent };
+  return (
+    <AsyncForm
+      label="Salvar"
+      icon={Save}
+      submit={async () => {
+        await save(value);
+        setDraft(previous => ({ ...previous, accent: null }));
+        toast('Seus dados foram salvos', 'success');
+      }}
+    >
+      <section className="settings-section me-section">
+        <div className="me-summary">
+          <PersonCrest me={value} size={56} />
+          <span>
+            <strong>{me.name}</strong>
+            <small>A bordo desde {new Date(me.joined_at * 1000).toLocaleDateString('pt-BR')}</small>
+          </span>
+        </div>
+        <MeFields
+          value={value}
+          onChange={next =>
+            setDraft({ ...next, accent: next.accent === me.accent ? null : next.accent })
+          }
+        />
+      </section>
+    </AsyncForm>
   );
 }

@@ -47,6 +47,7 @@ import {
   toast,
 } from '../components/components';
 import { Markdown } from '../components/markdown';
+import { PersonCrest, useMe } from '../components/me';
 import { conversationEvents, conversationPrompts, followConversation } from '../utils/conversation';
 import { Runs } from './runs';
 import {
@@ -432,7 +433,7 @@ function Turn({
   tone,
   children,
 }: {
-  who?: string;
+  who?: ReactNode;
   at?: string;
   tone: string;
   children: ReactNode;
@@ -588,6 +589,13 @@ export function SessionDetail({
   openFiles: (task: Task) => void;
   followup: (task: Task) => void;
 }) {
+  const { me } = useMe();
+  const person = (
+    <span className="turn-person">
+      <PersonCrest me={me} size={18} />
+      {me.name}
+    </span>
+  );
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'conversation' | 'evidence' | 'context' | 'runs'>('conversation');
@@ -938,7 +946,7 @@ export function SessionDetail({
         {tab === 'conversation' && (
           <ConversationTimeline key={id} sent={sent}>
             {conversationPrompts(task.prompt, detail.events).map((prompt, index) => (
-              <Turn who="Você" tone="user" key={index}>
+              <Turn who={person} tone="user" key={index}>
                 <Markdown content={prompt} />
               </Turn>
             ))}
@@ -951,7 +959,7 @@ export function SessionDetail({
               )
               .map(event =>
                 event.kind === 'user_message' ? (
-                  <Turn who="Você" tone="user" at={event.created_at} key={event.seq}>
+                  <Turn who={person} tone="user" at={event.created_at} key={event.seq}>
                     <Markdown
                       content={
                         typeof event.payload === 'string'

@@ -142,7 +142,7 @@ struct StoredProject {
     path: String,
 }
 
-fn registry_path() -> Result<std::path::PathBuf> {
+pub(crate) fn user_dir() -> Result<std::path::PathBuf> {
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .ok_or_else(|| Error::Invalid("HOME não definido".into()))?;
@@ -153,7 +153,11 @@ fn registry_path() -> Result<std::path::PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
-    Ok(dir.join("projects.json"))
+    Ok(dir)
+}
+
+fn registry_path() -> Result<std::path::PathBuf> {
+    Ok(user_dir()?.join("projects.json"))
 }
 
 fn load_registry() -> Result<RegistryFile> {

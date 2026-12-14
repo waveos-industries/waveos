@@ -1507,3 +1507,169 @@ async fn removing_a_loop_task_worktree_uses_its_run_workspace() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!path.exists());
 }
+
+fn rerun_in_temp_home(test: &str) -> bool {
+    if std::env::var_os("WAVE_ME_FIXTURE").is_some() {
+        return false;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("WAVE_ME_FIXTURE", "1")
+        .env("HOME", home.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    true
+}
+
+#[tokio::test]
+async fn me_starts_empty_and_saves() {
+    if rerun_in_temp_home("me_starts_empty_and_saves") {
+        return;
+    }
+    let (_root, app) = app().await;
+    let (status, data) = call(&app, "GET", "/api/me", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data, serde_json::json!({ "me": null }));
+    let (status, saved) = call(
+        &app,
+        "PUT",
+        "/api/me",
+        Some(r#"{"name":"Ana","email":"ana@example.com","accent":"teal"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["me"]["name"], "Ana");
+    assert!(saved["me"]["joined_at"].as_i64().unwrap() > 0);
+    let (_, data) = call(&app, "GET", "/api/me", None).await;
+    assert_eq!(data, saved);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(home.join(".waveos/me.json").exists());
+}
+
+#[tokio::test]
+async fn me_rejects_invalid_input() {
+    if rerun_in_temp_home("me_rejects_invalid_input") {
+        return;
+    }
+    let (_root, app) = app().await;
+    for body in [
+        r#"{"name":" ","accent":"teal"}"#,
+        r#"{"name":"Ana","accent":"purple"}"#,
+        r#"{"name":"Ana","accent":"teal","admin":true}"#,
+    ] {
+        let (status, data) = call(&app, "PUT", "/api/me", Some(body)).await;
+        assert!(status.is_client_error(), "{body} {status} {data}");
+    }
+    let (status, data) = call(
+        &app,
+        "PUT",
+        "/api/me",
+        Some(r#"{"name":" ","accent":"teal"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(data["error"].as_str().unwrap().contains("nome"));
+    let (_, data) = call(&app, "GET", "/api/me", None).await;
+    assert_eq!(data["me"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn me_routes_require_the_session() {
+    if rerun_in_temp_home("me_routes_require_the_session") {
+        return;
+    }
+    let (_root, app) = app().await;
+    for uri in ["/api/me", "/api/me/suggestion"] {
+        assert_eq!(
+            raw(&app, uri, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/me")
+                .header("host", "127.0.0.1:4321")
+                .header("x-waveos-client", "web")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"Ana","accent":"teal"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(!home.join(".waveos/me.json").exists());
+}
+
+#[tokio::test]
+async fn suggestion_reads_git_identity() {
+    if rerun_in_temp_home("suggestion_reads_git_identity") {
+        return;
+    }
+    let (root, app) = app().await;
+    for (key, value) in [
+        ("user.name", "Ana Souza"),
+        ("user.email", "ana@example.com"),
+    ] {
+        std::process::Command::new("git")
+            .args(["config", key, value])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+    }
+    let (status, data) = call(&app, "GET", "/api/me/suggestion", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        data,
+        serde_json::json!({ "name": "Ana Souza", "email": "ana@example.com" })
+    );
+}
+
+#[tokio::test]
+async fn suggestion_is_empty_without_git_identity() {
+    if rerun_in_temp_home("suggestion_is_empty_without_git_identity") {
+        return;
+    }
+    let (_root, app) = app().await;
+    let (status, data) = call(&app, "GET", "/api/me/suggestion", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(data, serde_json::json!({ "name": "", "email": "" }));
+}
+
+#[tokio::test]
+async fn me_reports_disk_failures_in_portuguese() {
+    if rerun_in_temp_home("me_reports_disk_failures_in_portuguese") {
+        return;
+    }
+    let (_root, app) = app().await;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    std::fs::create_dir_all(home.join(".waveos/me.json/blocked")).unwrap();
+    let (status, data) = call(
+        &app,
+        "PUT",
+        "/api/me",
+        Some(r#"{"name":"Ana","accent":"teal"}"#),
+    )
+    .await;
+    assert!(status.is_server_error(), "{status} {data}");
+    assert!(
+        data["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Não foi possível salvar o perfil"),
+        "{data}"
+    );
+}

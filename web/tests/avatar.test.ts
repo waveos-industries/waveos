@@ -21,6 +21,20 @@ describe('Avatar', () => {
     const designs = Array.from({ length: 200 }, (_, index) => draw(`agent-${index}`));
     expect(new Set(designs).size).toBe(12);
   });
+  test('keeps the agent drawing when no color or label is given', () => {
+    const plain = draw('revisor');
+    const explicit = renderToStaticMarkup(
+      createElement(Avatar, { id: 'revisor', state: 'working', color: undefined, label: undefined })
+    );
+    expect(explicit).toBe(plain);
+  });
+  test('paints the crest with a given color and names it', () => {
+    const html = renderToStaticMarkup(
+      createElement(Avatar, { id: 'Ana', state: 'working', color: '#10b981', label: 'Ana' })
+    );
+    expect(html).toContain('fill="#10b981"');
+    expect(html).toContain('aria-label="Ana"');
+  });
   test('names each state in text', () => {
     const labels = {
       working: 'Trabalhando',

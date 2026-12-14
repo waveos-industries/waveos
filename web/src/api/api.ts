@@ -1,18 +1,27 @@
 import { useEffect, useState } from 'react';
 import type { Snapshot, Task } from '../types';
 
+const unreachable =
+  'Não foi possível falar com o WaveOS. Confira se o wave ui ainda está rodando e tente de novo.';
+
 export async function api<T>(
   path: string,
   method = 'GET',
   body?: unknown,
   signal?: AbortSignal
 ): Promise<T> {
-  const response = await fetch(`/api/${path}`, {
-    method,
-    signal,
-    headers: { 'Content-Type': 'application/json', 'X-WaveOS-Client': 'web' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method,
+      signal,
+      headers: { 'Content-Type': 'application/json', 'X-WaveOS-Client': 'web' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error instanceof TypeError) throw new Error(unreachable);
+    throw error;
+  }
   const raw = await response.text();
   let data;
   try {

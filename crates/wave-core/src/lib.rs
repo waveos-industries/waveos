@@ -19,6 +19,7 @@ pub mod handoff;
 pub mod ipc;
 pub mod loops;
 pub mod marketplace;
+pub mod me;
 pub mod memory;
 mod migrations;
 pub mod net;
