@@ -108,10 +108,9 @@ async fn handle_connection(
             }
         }
     }
-    let mut stream = reader.into_inner();
     if !constant_time_eq(auth_header.as_bytes(), expected_auth.as_bytes()) {
         return write_http(
-            &mut stream,
+            &mut reader.into_inner(),
             "401 Unauthorized",
             r#"{"error":"unauthorized"}"#,
         )
@@ -119,7 +118,7 @@ async fn handle_connection(
     }
     if content_length > MAX_REQUEST_BYTES {
         return write_http(
-            &mut stream,
+            &mut reader.into_inner(),
             "413 Payload Too Large",
             r#"{"error":"too_large"}"#,
         )
@@ -127,8 +126,9 @@ async fn handle_connection(
     }
     let mut body = vec![0_u8; content_length];
     if content_length > 0 {
-        stream.read_exact(&mut body).await?;
+        reader.read_exact(&mut body).await?;
     }
+    let mut stream = reader.into_inner();
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
         return write_http(
             &mut stream,
