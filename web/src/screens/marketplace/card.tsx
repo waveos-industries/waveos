@@ -11,6 +11,22 @@ const CATEGORY_LABELS: Record<string, string> = {
   research: 'Pesquisa',
   finance: 'Finanças',
   general: 'Geral',
+  mode: 'Modos',
+  model: 'Modelos',
+  ops: 'Operações',
+  plugins: 'Plugins',
+  tools: 'Ferramentas',
+  automation: 'Automação',
+  database: 'Bancos de dados',
+  deployment: 'Implantação',
+  design: 'Design',
+  learning: 'Aprendizado',
+  location: 'Localização',
+  math: 'Matemática',
+  migration: 'Migração',
+  monitoring: 'Monitoramento',
+  security: 'Segurança',
+  testing: 'Testes',
 };
 
 const TIER_LABELS: Record<TrustTier, string> = {

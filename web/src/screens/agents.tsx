@@ -190,7 +190,15 @@ export function Agents({ data, openSettings }: { data: Snapshot; openSettings: (
   );
 }
 
-function AgentForm({ data, agent, close }: { data: Snapshot; agent: Agent; close: () => void }) {
+export function AgentForm({
+  data,
+  agent,
+  close,
+}: {
+  data: Snapshot;
+  agent: Agent;
+  close: () => void;
+}) {
   const [transport, setTransport] = useState(agent.model.transport);
   const [launch, setLaunch] = useState(JSON.stringify(agent.model.command));
   const [runtime, setRuntime] = useState(agent.model.runtime ?? '');
@@ -489,7 +497,7 @@ function AgentForm({ data, agent, close }: { data: Snapshot; agent: Agent; close
               defaultValue={agent.model.max_output_tokens}
             />
           </Field>
-          {!predefined && (
+          {!predefined && data.agents.some(item => item.id === agent.id) && (
             <Button tone="danger quiet" icon={Trash2} onClick={() => setConfirmDelete(true)}>
               Excluir agente
             </Button>

@@ -24,7 +24,6 @@ import {
   Terminal as TerminalIcon,
   Timer,
   Trash2,
-  Waves,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -39,6 +38,7 @@ import {
   Loading,
   ToastHost,
   toast,
+  WaveMark,
 } from './components/components';
 import { Dashboard } from './screens/dashboard';
 import { Sessions, SessionDetail } from './screens/sessions';
@@ -173,6 +173,12 @@ export function App() {
   }, [layout]);
 
   useEffect(() => {
+    document
+      .getElementById(`tab-${layout.active}`)
+      ?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [layout.active, data]);
+
+  useEffect(() => {
     localStorage.setItem('waveos.splitRatio', String(splitRatio));
   }, [splitRatio]);
 
@@ -180,13 +186,9 @@ export function App() {
     function key(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setPalette(open => {
-          if (!open) {
-            setSearch('');
-            setPaletteIndex(0);
-          }
-          return !open;
-        });
+        setSearch('');
+        setPaletteIndex(0);
+        setPalette(open => !open);
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n' && event.shiftKey) {
         event.preventDefault();
@@ -318,17 +320,19 @@ export function App() {
         icon: view.icon,
         run: () => navigate(view.id),
       })),
-    {
-      key: 'action:new-task',
-      group: 'app' as const,
-      label: 'Nova tarefa',
-      shortcut: '⇧ ⌘ N',
-      icon: Plus,
-      run: () => {
-        setCreating(true);
-        setPalette(false);
-      },
-    },
+    ...['Nova tarefa']
+      .filter(label => label.toLowerCase().includes(search.toLowerCase()))
+      .map(label => ({
+        key: 'action:new-task',
+        group: 'app' as const,
+        label,
+        shortcut: '⇧ ⌘ N',
+        icon: Plus,
+        run: () => {
+          setCreating(true);
+          setPalette(false);
+        },
+      })),
     ...(data
       ? filtered(data.tasks, search)
           .slice(0, 12)
@@ -382,7 +386,7 @@ export function App() {
       return (
         <div className="startup">
           <span className="startup-mark">
-            <Waves size={36} />
+            <WaveMark size={36} />
           </span>
           <h1>WaveOS</h1>
           <Loading />
@@ -467,7 +471,7 @@ export function App() {
         </button>
         <button className="brand" onClick={() => navigate('home')} aria-label="WaveOS · início">
           <span className="brand-mark">
-            <Waves size={19} strokeWidth={2} />
+            <WaveMark size={19} />
           </span>
           <strong>
             Wave<span>OS</span>

@@ -1457,3 +1457,53 @@ async fn lists_who_delegated_each_task() {
         serde_json::json!([{"parent_task_id": "PARENT", "child_task_id": child.task_id}])
     );
 }
+
+#[tokio::test]
+async fn removing_a_loop_task_worktree_uses_its_run_workspace() {
+    let (root, app) = app().await;
+    let identity = [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+    ];
+    assert!(
+        std::process::Command::new("git")
+            .args(identity)
+            .args(["commit", "--allow-empty", "--quiet", "-m", "initial"])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let workspace = wave_core::workspace::Workspace::acquire(
+        root.path(),
+        "LOOP-RUN-1",
+        wave_core::domain::WorkspaceMode::Worktree,
+    )
+    .await
+    .unwrap();
+    let path = workspace.path.clone();
+    drop(workspace);
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let mut task = wave_core::domain::Task::new("LOOP-TASK".into(), "fixture".into(), 100, 100);
+    task.mode = Some(wave_core::domain::WorkspaceMode::Worktree);
+    task.workspace_key = Some("LOOP-RUN-1".into());
+    task.workspace = Some(path.display().to_string());
+    store.insert(&task).await.unwrap();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/worktrees/LOOP-TASK")
+                .header("host", "127.0.0.1:4321")
+                .header("cookie", COOKIE)
+                .header("x-waveos-client", "web")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!path.exists());
+}

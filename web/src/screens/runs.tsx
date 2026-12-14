@@ -2,11 +2,19 @@ import { useEffect, useState } from 'react';
 import { History } from 'lucide-react';
 import { api, useResource } from '../api/api';
 import { Button, Empty, ErrorBox, Loading } from '../components/components';
-import { clockTime, runOutcome, usd } from '../utils/model';
-import type { Agent, RunHistory, TurnPage } from '../types';
+import { canHandoff, clockTime, localTime, runOutcome, turnStatus, usd } from '../utils/model';
+import type { Agent, RunHistory, TaskState, TurnPage } from '../types';
 import { Delegation } from './delegation';
 
-export function Runs({ taskId, agents }: { taskId: string; agents: Agent[] }) {
+export function Runs({
+  taskId,
+  taskState,
+  agents,
+}: {
+  taskId: string;
+  taskState: TaskState;
+  agents: Agent[];
+}) {
   const { data, error } = useResource<RunHistory>(`tasks/${encodeURIComponent(taskId)}/runs`, 2000);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -27,7 +35,7 @@ export function Runs({ taskId, agents }: { taskId: string; agents: Agent[] }) {
         <details key={run.id} className="evidence" open={index === 0}>
           <summary>
             <History size={16} />
-            <span>{run.started_at}</span>
+            <span>{localTime(run.started_at)}</span>
             <span className="spacer" />
             <span>{runOutcome(run.outcome)}</span>
           </summary>
@@ -75,7 +83,9 @@ export function Runs({ taskId, agents }: { taskId: string; agents: Agent[] }) {
             )}
             {index === 0 && (
               <Delegation
-                sessionId={run.status === 'active' ? null : (session?.id ?? null)}
+                sessionId={
+                  run.status === 'active' || !canHandoff(taskState) ? null : (session?.id ?? null)
+                }
                 agents={agents}
               />
             )}
@@ -98,7 +108,7 @@ function Turns({ sessionId }: { sessionId: string }) {
       {data.turns.map(turn => (
         <details key={turn.id}>
           <summary>
-            Turno {turn.ordinal} · {turn.status}
+            Turno {turn.ordinal} · {turnStatus(turn.status)}
           </summary>
           <pre>{turn.input}</pre>
         </details>

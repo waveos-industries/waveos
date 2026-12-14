@@ -12,6 +12,10 @@ import {
   instanceAgents,
   spendSeries,
   eventTime,
+  turnStatus,
+  canHandoff,
+  chosenAgent,
+  localTime,
 } from '../src/utils/model';
 import type { Task } from '../src/types';
 
@@ -109,5 +113,34 @@ describe('spend series', () => {
     expect(spendSeries([{ day: '2026-11-01', cost_micros: 9 }], now, 1)).toEqual([
       { day: '2026-12-12', cost_micros: 0 },
     ]);
+  });
+});
+
+describe('qa fixes', () => {
+  test('explains invalid verify command JSON in Portuguese', () => {
+    expect(() => command('["cargo"')).toThrow(
+      'Use uma lista JSON de argumentos, como ["cargo", "test"].'
+    );
+  });
+  test('translates run turn statuses', () => {
+    expect(turnStatus('completed')).toBe('Concluído');
+    expect(turnStatus('active')).toBe('Em andamento');
+  });
+  test('offers handoff only for planned tasks or tasks waiting on the user', () => {
+    expect(canHandoff('Planned')).toBe(true);
+    expect(canHandoff('NeedsYou')).toBe(true);
+    for (const state of ['Done', 'Canceled', 'InProgress'] as const)
+      expect(canHandoff(state)).toBe(false);
+  });
+  test('falls back to the first agent when the choice is missing or agents load later', () => {
+    expect(chosenAgent([], '')).toBe('');
+    expect(chosenAgent([{ id: 'a' }, { id: 'b' }], '')).toBe('a');
+    expect(chosenAgent([{ id: 'a' }, { id: 'b' }], 'b')).toBe('b');
+  });
+  test('renders run start times in local time', () => {
+    expect(localTime('2026-12-12 13:04:05')).toBe(
+      new Date(Date.UTC(2026, 11, 12, 13, 4, 5)).toLocaleString('pt-BR')
+    );
+    expect(localTime('2026-12-12 13:04:05')).not.toContain('2026-12-12');
   });
 });

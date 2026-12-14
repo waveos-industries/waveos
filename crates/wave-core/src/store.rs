@@ -93,8 +93,7 @@ impl ChangeProbe {
 
 impl Store {
     pub async fn open(root: &Path) -> Result<Self> {
-        let directory = root.join(".waveos");
-        std::fs::create_dir_all(&directory)?;
+        let directory = crate::project::state_dir(root)?;
         let options = SqliteConnectOptions::new()
             .filename(directory.join("state.db"))
             .create_if_missing(true)
@@ -102,6 +101,10 @@ impl Store {
             .busy_timeout(Duration::from_secs(5));
         let writer = SqlitePoolOptions::new()
             .max_connections(1)
+            .after_connect(|connection, _| Box::pin(fence_newer_schema(connection)))
+            .before_acquire(|connection, _| {
+                Box::pin(async move { fence_newer_schema(connection).await.map(|()| true) })
+            })
             .connect_with(options.clone())
             .await?;
         crate::migrations::apply(&writer).await?;
@@ -123,6 +126,13 @@ impl Store {
         store.ensure_builtin_marketplaces().await?;
         store.import_agent_documents().await?;
         Ok(store)
+    }
+
+    pub async fn ensure_current_schema(&self) -> Result<()> {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&self.reader)
+            .await?;
+        crate::migrations::supported(version).map(|_| ())
     }
 
     pub(crate) fn reader(&self) -> &SqlitePool {
@@ -654,6 +664,18 @@ impl Store {
     }
 }
 
+async fn fence_newer_schema(connection: &mut SqliteConnection) -> sqlx::Result<()> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    if crate::migrations::supported(version).is_err() {
+        sqlx::query("PRAGMA query_only = ON")
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
+}
+
 pub fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 80
@@ -662,7 +684,8 @@ pub fn validate_id(id: &str) -> Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
         return Err(Error::Invalid(
-            "Task ID must contain only letters, numbers, hyphens or underscores".into(),
+            "IDs must contain only letters, numbers, hyphens or underscores (up to 80 characters)"
+                .into(),
         ));
     }
     Ok(())
@@ -810,6 +833,47 @@ mod tests {
             .await
             .unwrap();
         assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_open_store_stops_writing_once_a_newer_binary_migrates_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        store
+            .insert(&Task::new("TASK-1".into(), "fixture".into(), 1, 1))
+            .await
+            .unwrap();
+        store.ensure_current_schema().await.unwrap();
+        let mut newer = SqliteConnection::connect_with(&store.options)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA user_version = 9999")
+            .execute(&mut newer)
+            .await
+            .unwrap();
+        newer.close().await.unwrap();
+        let schema = store.ensure_current_schema().await.unwrap_err();
+        assert!(schema.to_string().contains("newer WaveOS version"));
+        assert!(
+            store
+                .insert(&Task::new("TASK-2".into(), "fixture".into(), 1, 1))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .put_document("agents", "custom", &serde_json::json!({}))
+                .await
+                .is_err()
+        );
+        assert!(store.get("TASK-2").await.is_err());
+    }
+
+    #[test]
+    fn invalid_ids_are_not_reported_as_task_ids() {
+        let message = validate_id("bad id").unwrap_err().to_string();
+        assert!(!message.contains("Task"));
+        assert!(message.contains("letters, numbers, hyphens or underscores"));
     }
 
     #[tokio::test]

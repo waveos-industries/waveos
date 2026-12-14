@@ -24,15 +24,24 @@ static MIGRATIONS: [&str; 20] = [
     include_str!("migrations/020_queued_messages.sql"),
 ];
 
+pub(crate) fn supported(version: i64) -> Result<usize> {
+    usize::try_from(version)
+        .ok()
+        .filter(|applied| *applied <= MIGRATIONS.len())
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "Database was created by a newer WaveOS version; stop this WaveOS {} process and use the newer wave binary",
+                env!("CARGO_PKG_VERSION")
+            ))
+        })
+}
+
 pub async fn apply(pool: &SqlitePool) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let current: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *tx)
         .await?;
-    let applied = usize::try_from(current)
-        .ok()
-        .filter(|applied| *applied <= MIGRATIONS.len())
-        .ok_or_else(|| Error::Invalid("Database was created by a newer WaveOS version".into()))?;
+    let applied = supported(current)?;
     if applied == MIGRATIONS.len() {
         return Ok(());
     }

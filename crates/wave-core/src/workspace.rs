@@ -19,7 +19,10 @@ impl Drop for Lock {
 impl Lock {
     pub fn acquire(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.recursive(true).create(parent)?;
         }
         let file = OpenOptions::new()
             .create(true)
@@ -83,18 +86,21 @@ impl Workspace {
                     let path_text = path
                         .to_str()
                         .ok_or_else(|| Error::Invalid("Non-UTF8 workspace path".into()))?;
-                    git(
-                        &root,
-                        &[
-                            "worktree",
-                            "add",
-                            "-b",
-                            &format!("waveos/{id}"),
-                            path_text,
-                            "HEAD",
-                        ],
-                    )
-                    .await?;
+                    let branch = format!("waveos/{id}");
+                    let reference = format!("refs/heads/{branch}");
+                    let existing = git(&root, &["show-ref", "--verify", "--quiet", &reference])
+                        .await
+                        .is_ok();
+                    let _ = git(&root, &["worktree", "prune"]).await;
+                    if existing {
+                        git(&root, &["worktree", "add", path_text, &branch]).await?;
+                    } else {
+                        git(
+                            &root,
+                            &["worktree", "add", "-b", &branch, path_text, "HEAD"],
+                        )
+                        .await?;
+                    }
                 } else {
                     let branch = git(&path, &["branch", "--show-current"]).await?;
                     if branch.trim() != format!("waveos/{id}") {
@@ -282,5 +288,19 @@ mod tests {
         drop(guard);
         assert!(Lock::acquire(&path).is_ok());
         drop(duplicate);
+    }
+
+    #[test]
+    fn lock_directories_are_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        Lock::acquire(&root.path().join(".waveos/locks/web.lock")).unwrap();
+        for directory in [".waveos", ".waveos/locks"] {
+            let mode = std::fs::metadata(root.path().join(directory))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{directory}");
+        }
     }
 }

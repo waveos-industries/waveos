@@ -209,7 +209,13 @@ pub fn task_pack_parts_in(
     let workspace_root = workspace.canonicalize()?;
     for file in &task.adrs {
         let path = Path::new(file);
-        let resolved = project_file(workspace, path)?;
+        let resolved = project_file(workspace, path).map_err(|error| match error {
+            Error::Io(error) => Error::Io(std::io::Error::new(
+                error.kind(),
+                format!("Context file {file}: {error}"),
+            )),
+            other => other,
+        })?;
         let target = resolved.strip_prefix(&workspace_root).unwrap_or(&resolved);
         if is_protected(path) || is_protected(target) {
             return Err(Error::Invalid(
@@ -263,5 +269,17 @@ mod pack_tests {
         let (delta, unchanged) = changed.render_changed(&parts.signatures());
         assert_eq!(unchanged, 0);
         assert!(delta.contains("new rules"));
+    }
+
+    #[test]
+    fn a_missing_context_file_is_named_in_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut task = crate::domain::Task::new("TASK-1".into(), "do it".into(), 1, 1);
+        task.adrs = vec!["docs/missing-adr.md".into()];
+        let error = task_pack(dir.path(), &task, 10_000, &Redactor::from_env([]))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("docs/missing-adr.md"));
+        assert!(matches!(error.kind(), crate::ErrorKind::NotFound));
     }
 }

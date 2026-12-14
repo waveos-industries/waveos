@@ -23,6 +23,7 @@ use wave_core::{
     domain::State,
     engine::Engine,
     events::{EventScope, EventStore},
+    ipc,
     loops::LoopService,
     project,
     redaction::Redactor,
@@ -280,15 +281,42 @@ impl Daemon {
     }
 }
 
+pub fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
+}
+
+fn accepted(
+    result: std::io::Result<(UnixStream, tokio::net::unix::SocketAddr)>,
+) -> Option<UnixStream> {
+    match result {
+        Ok((stream, _)) => Some(stream),
+        Err(error) => {
+            eprintln!("wave-daemon: accept failed: {error}");
+            None
+        }
+    }
+}
+
 pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
     let daemon = Daemon::open(root, config).await?;
     let root = daemon.root.clone();
     let _lock = Lock::acquire(&root.join(".waveos/locks/daemon.lock"))?;
-    let socket = root.join(".waveos/daemon.sock");
+    let socket = ipc::socket_path(&root)?;
     if socket.exists() {
         std::fs::remove_file(&socket)?;
     }
-    let listener = UnixListener::bind(&socket).context("Cannot bind private Unix socket")?;
+    let listener = UnixListener::bind(&socket)
+        .with_context(|| format!("Cannot bind private Unix socket {}", socket.display()))?;
     let _socket_guard = SocketGuard(socket.clone());
     {
         use std::os::unix::fs::PermissionsExt;
@@ -298,13 +326,19 @@ pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
     let stop = Arc::new(Notify::new());
     let permits = Arc::new(Semaphore::new(32));
     let mut clients = JoinSet::new();
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let signal = shutdown_signal()?;
+    tokio::pin!(signal);
     let (fired, mut jobs) = mpsc::unbounded_channel();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut fenced = Ok(());
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                if let Err(error) = daemon.store.ensure_current_schema().await {
+                    fenced = Err(error);
+                    break;
+                }
                 if let Err(error) = daemon.schedule(&fired).await {
                     eprintln!("wave-daemon: scheduler failed: {}", daemon.redact(&error).await);
                 }
@@ -313,8 +347,11 @@ pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
                 let daemon = daemon.clone();
                 clients.spawn(async move { daemon.run_fired(job).await });
             }
-            accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+            result = listener.accept() => {
+                let Some(stream) = accepted(result) else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     eprintln!("wave-daemon: connection limit reached; closing new connection");
                     continue;
@@ -329,13 +366,13 @@ pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
                 });
             }
             _ = stop.notified() => break,
-            _ = tokio::signal::ctrl_c() => break,
-            _ = terminate.recv() => break,
+            _ = &mut signal => break,
             Some(_) = clients.join_next(), if !clients.is_empty() => {},
         }
     }
     clients.abort_all();
     while clients.join_next().await.is_some() {}
+    fenced?;
     daemon.engine.recover().await?;
     project::export_tasks(&root, &daemon.store).await?;
     daemon.store.close().await;
@@ -426,4 +463,12 @@ async fn write_response(writer: &mut (impl AsyncWriteExt + Unpin), response: Val
 
 pub async fn cancel(root: &Path, store: &Store, id: &str) -> Result<()> {
     Ok(cancel_task(root, store, id).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_failed_accept_is_skipped_instead_of_stopping_the_daemon() {
+        assert!(super::accepted(Err(std::io::Error::other("too many open files"))).is_none());
+    }
 }

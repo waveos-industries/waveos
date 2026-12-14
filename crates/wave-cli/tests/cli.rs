@@ -404,3 +404,75 @@ fn listed_task_id_can_be_shown() {
         .unwrap();
     assert!(wave(root.path(), &["task", "show", id]).status.success());
 }
+
+#[test]
+fn help_and_unknown_commands_work_outside_a_project() {
+    let root = tempfile::tempdir().unwrap();
+    let help = wave(root.path(), &["help"]);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("wave [--root PATH] init"));
+    let unknown = wave(root.path(), &["frobnicate"]);
+    assert!(!unknown.status.success());
+    let message = String::from_utf8_lossy(&unknown.stderr);
+    assert!(message.contains("Unknown command: frobnicate"), "{message}");
+    let status = wave(root.path(), &["status"]);
+    assert!(!status.status.success());
+    let message = String::from_utf8_lossy(&status.stderr);
+    assert!(message.contains("wave init"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
+}
+
+#[test]
+fn init_from_a_subdirectory_initializes_the_repository_root() {
+    let root = tempfile::tempdir().unwrap();
+    Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(root.path())
+        .status()
+        .unwrap();
+    let nested = root.path().join("src/module");
+    std::fs::create_dir_all(&nested).unwrap();
+    let init = wave(&nested, &["init"]);
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    assert!(root.path().join("waveos.toml").is_file());
+    assert!(!nested.join("waveos.toml").exists());
+    let status = wave(&nested, &["status", "--json"]);
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+}
+
+#[test]
+fn ui_on_a_busy_port_suggests_another_port() {
+    let root = initialized_root();
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port().to_string();
+    let ui = wave(root.path(), &["ui", "--port", &port]);
+    assert!(!ui.status.success());
+    let message = String::from_utf8_lossy(&ui.stderr);
+    assert!(message.contains("--port"), "{message}");
+    assert!(!message.contains("os error"), "{message}");
+}
+
+#[test]
+fn daemon_start_reports_why_the_daemon_exited() {
+    let root = initialized_root();
+    std::fs::create_dir_all(root.path().join(".waveos/locks")).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.path().join(".waveos/locks/daemon.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let start = wave(root.path(), &["daemon", "start"]);
+    assert!(!start.status.success());
+    let message = String::from_utf8_lossy(&start.stderr);
+    assert!(message.contains("daemon.lock"), "{message}");
+}

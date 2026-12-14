@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -82,8 +82,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-${{ github.sha }}
-          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-
+          key: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-${{ github.sha }}
+          restore-keys: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-
       - name: Run native Rust gates
         shell: bash
         run: |
@@ -115,7 +115,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-${{ github.sha }}
+          key: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-${{ github.sha }}
   security:
     name: Dependency policy
     runs-on: ubuntu-24.04

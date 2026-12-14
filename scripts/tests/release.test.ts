@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execute, temporary } from '../workflow';
-import { validateIdentity, verifyReceipt, requireProtection } from '../release';
+import { archiveStage, validateIdentity, verifyReceipt, requireProtection } from '../release';
 
 test('release identity rejects version and commit mismatch', () => {
   expect(() => validateIdentity('0.1.0', '0.1.0', 'a'.repeat(40), 'a'.repeat(40))).not.toThrow();
@@ -70,5 +70,17 @@ test('release tooling exposes the workspace version without requiring a prepared
     });
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString().trim()).toBe('0.3.0');
+  });
+});
+
+test('packing leaves no AppleDouble entries for files with extended attributes', () => {
+  temporary(root => {
+    writeFileSync(join(root, 'wave'), 'fixture');
+    if (process.platform === 'darwin')
+      execute('xattr', ['-w', 'com.waveos.test', '1', 'wave'], root);
+    const archive = join(root, 'out.tar.gz');
+    archiveStage(archive, root, ['wave']);
+    const raw = Buffer.from(Bun.gunzipSync(readFileSync(archive)));
+    expect(raw.includes('._wave')).toBe(false);
   });
 });

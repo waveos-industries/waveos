@@ -22,7 +22,7 @@ WaveOS addresses both with explicit engineering controls:
 
 ## Install
 
-macOS (Apple silicon) and Linux (x86_64):
+macOS (Apple silicon) and Linux (x86_64 with glibc 2.34 or newer):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/waveos-industries/waveos/main/scripts/install.sh | sh
@@ -35,6 +35,8 @@ brew install waveos-industries/tap/waveos
 ```
 
 The script verifies the SHA-256 checksum and installs `wave` and `wave-daemon` in `~/.local/bin`. Set `WAVE_INSTALL_DIR` or `WAVE_VERSION` to change the destination or pin a version.
+
+Linux binaries are built on Ubuntu 22.04 and need `GLIBC_2.34` or newer (check with `ldd --version`). musl distributions such as Alpine are not supported. The script runs the downloaded binaries before installing them and keeps the existing installation if they do not run.
 
 Then, inside a Git repository:
 
@@ -187,12 +189,22 @@ wave extension disable <name>
 
 # Marketplace
 wave marketplace search <query>
-wave marketplace info <id>
+wave marketplace info <source> <entry_id>
 wave marketplace refresh
 wave marketplace sources list
 ```
 
-Extensions are verified against a SHA-256 content-addressed cache and trust gate (`official` / `community` vs `unverified`, blocked by default unless explicitly opted in via `waveos.toml`). Secret inputs bind to environment variable names (`secret_env`) and are never persisted in plaintext.
+`search` lists entries as `<source>/<entry_id>`; `info` takes the two parts as separate arguments. `info` reads the local cache, so run `search` or `refresh` first. There is no install-by-name command: pass `payload.artifact_url`, `tier` and, when it is not empty, `digest_sha256` from `info` to `extension install`:
+
+```sh
+wave marketplace search linear
+wave marketplace info waveos-catalog linear
+wave extension install '<artifact_url>' --tier <tier> --digest <digest_sha256>
+```
+
+Keep the quotes: some URLs end in `#path=...`. Without `--tier`, an extension is `unverified`.
+
+Extensions are verified against a SHA-256 content-addressed cache and trust gate (`official` / `community` vs `unverified`, blocked by default; to allow it, set `trust.allow_unverified = true` in `waveos.toml` and pass `--allow-unverified`). Secret inputs bind to environment variable names (`secret_env`) and are never persisted in plaintext.
 
 ## Daemon & TUI Board
 

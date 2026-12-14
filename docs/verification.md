@@ -47,7 +47,7 @@ The explicit bypass is HUSKY=0 for the Git command, or Git's supported --no-veri
 
 The CI workflow runs on PRs, main pushes and manual dispatch. Frontend/contract checks, Linux/macOS Rust/integration builds and dependency policy feed Verify. Each platform also rehearses its native archive with publishable=false and uploads it for seven days, allowing PR validation without release tags. The aggregate rejects failed, skipped or canceled prerequisites. PR titles use the ordinary commit grammar; release-note exemptions are read from structured event JSON.
 
-Actions are SHA-pinned and checkouts do not retain credentials. PR jobs have read-only repository permissions and do not receive release credentials. Rust caches include OS, architecture, toolchain, Bun and both dependency locks; only main pushes save trusted caches. Native runner labels are Ubuntu 24.04 and macOS 15; releases use Ubuntu 22.04 x86_64 and macOS 15 arm64.
+Actions are SHA-pinned and checkouts do not retain credentials. PR jobs have read-only repository permissions and do not receive release credentials. Rust caches include OS, architecture, toolchain, Bun and both dependency locks; only main pushes save trusted caches. Native Rust and rehearsal jobs run on Ubuntu 22.04 and macOS 15, the same images releases use (x86_64 and arm64); frontend, dependency-policy and aggregate jobs run on Ubuntu 24.04. The Linux build therefore needs GLIBC 2.34 or newer.
 
 ## Release preparation
 
@@ -63,16 +63,25 @@ Local `make release-check VERSION=...` creates .artifacts/rehearsal-* output and
 
 The archive smoke test clears inherited provider environment variables, uses an isolated HOME/project, checks both executable versions and exchanges ping/status/shutdown through stdio with a timeout. It invokes no paid provider. Rehearsal does not exercise all application behavior or replace workspace tests.
 
+## Homebrew formula
+
+After a release is published, render the formula from its checksums and push it to the `waveos-industries/homebrew-tap` repository:
+
+```sh
+gh release download v0.1.0 --repo waveos-industries/waveos --pattern SHA256SUMS.txt --dir .artifacts/homebrew
+bun scripts/homebrew.ts 0.1.0 .artifacts/homebrew/SHA256SUMS.txt > .artifacts/homebrew/waveos.rb
+```
+
 ## Publication controls and recovery
 
 Publication first validates both receipts and archive digests, checks archive metadata and release-body equality, re-reads the current tag and exact-commit CI evidence, and verifies required environment reviewers through GitHub's API. It creates/uploads a draft before publishing. Existing identical assets are accepted; differing identity, body or bytes fail without overwrite. A partially uploaded draft can resume. After an upload failure, prefer GitHub Re-run failed jobs so the already-built artifacts remain identical; rebuilding different archive bytes intentionally fails instead of replacing an existing version. Published incomplete releases are not silently repaired.
 
-Concurrent operations for the same version are serialized and not canceled automatically. No npm, Homebrew, installer, signing, notarization or auto-update channel is configured. Optional GitHub provenance runs only when the repository variable RELEASE_ATTESTATIONS is true and the repository supports attestations; this variable does not authorize publication or substitute environment protection.
+Concurrent operations for the same version are serialized and not canceled automatically. `scripts/install.sh` installs from GitHub releases and `scripts/homebrew.ts` renders the Homebrew formula; the tap itself is created and updated by hand (see the steps below). No npm, signing, notarization or auto-update channel is configured. Optional GitHub provenance runs only when the repository variable RELEASE_ATTESTATIONS is true and the repository supports attestations; this variable does not authorize publication or substitute environment protection.
 
 External settings not configured by this implementation:
 
 - Require the stable Verify check in branch protection only after observing a successful real PR run. Retire the old check name without creating a merge gap.
-- Create the release environment with actual required reviewers. Prevent self-review and restrict deployment branches to main where available. Missing reviewers or unavailable environment metadata blocks publication; no boolean variable substitutes this check.
+- Create the release environment with actual required reviewers. Enable prevent self-review only when someone other than the person dispatching can approve; with a single maintainer it would block publication. Restrict deployment branches to main where available. Missing reviewers or unavailable environment metadata blocks publication; no boolean variable substitutes this check.
 - Confirm token permissions and repository plan support before enabling attestation/publication. Use GitHub-provided short-lived credentials; do not add plaintext tokens to configuration or commands.
 
 No release workflow was dispatched, no protection setting was changed and no release was published during local implementation. The follow-up PR runs CI and non-publishing platform rehearsals. See [implementation evidence](developer-workflow/progress.md) for actual results and pending remote/platform checks.
