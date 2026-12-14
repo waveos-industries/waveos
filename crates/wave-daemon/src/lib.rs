@@ -308,6 +308,8 @@ fn accepted(
 }
 
 pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
+    let signal = shutdown_signal()?;
+    tokio::pin!(signal);
     let daemon = Daemon::open(root, config).await?;
     let root = daemon.root.clone();
     let _lock = Lock::acquire(&root.join(".waveos/locks/daemon.lock"))?;
@@ -326,8 +328,6 @@ pub async fn serve(root: PathBuf, config: Config) -> Result<()> {
     let stop = Arc::new(Notify::new());
     let permits = Arc::new(Semaphore::new(32));
     let mut clients = JoinSet::new();
-    let signal = shutdown_signal()?;
-    tokio::pin!(signal);
     let (fired, mut jobs) = mpsc::unbounded_channel();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

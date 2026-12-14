@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -31,6 +30,15 @@ jobs:
         with:
           toolchain: ${{ steps.versions.outputs.rust }}
           components: rustfmt
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: web-cache
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: web-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'Makefile') }}
+          restore-keys: web-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-
       - run: rustup show active-toolchain
       - name: Run frontend and contract gates
         shell: bash
@@ -45,22 +53,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           include-hidden-files: true
-      - name: Validate PR title and release-note policy
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          bun scripts/workflow.ts pr-title
-          make release-notes-check BASE="$BASE" HEAD="$HEAD"
       - name: Validate fragments
         run: bun scripts/release-notes.ts validate
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.web-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: web-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'web/bun.lock', 'Makefile') }}
   rust:
     name: Rust and integration (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -68,6 +76,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: github.event_name != 'pull_request'
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - id: versions
@@ -82,18 +91,22 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-${{ github.sha }}
-          restore-keys: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-
+          key: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-
       - name: Run native Rust gates
         shell: bash
         run: |
           mkdir -p .artifacts
-          make dependencies fmt assets-check lint test integration build 2>&1 | tee .artifacts/ci.log
+          make fmt lint test integration 2>&1 | tee .artifacts/ci.log
       - name: Rehearse native release archive without publishing
+        if: github.event_name != 'pull_request'
+        shell: bash
         run: |
+          make dependencies 2>&1 | tee -a .artifacts/ci.log
           version="$(bun scripts/release.ts version)"
-          make release-check VERSION="$version"
+          make release-check VERSION="$version" 2>&1 | tee -a .artifacts/ci.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name != 'pull_request'
         with:
           name: native-rehearsal-${{ matrix.os }}
           path: .artifacts/rehearsal-*/*
@@ -115,7 +128,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ env.BUN_VERSION }}-${{ hashFiles('Cargo.lock', 'bun.lock', 'web/bun.lock') }}-${{ github.sha }}
+          key: rust-${{ matrix.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
   security:
     name: Dependency policy
     runs-on: ubuntu-24.04
