@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api } from '../api/api';
 import type { Accent, Me, MeInput } from '../types';
 import { Avatar } from './avatar';
@@ -37,10 +37,16 @@ export function MeProvider({ children }: { children: ReactNode }) {
     return () => controller.abort();
   }, [attempt]);
 
-  async function save(input: MeInput) {
-    const { me } = await api<{ me: Me }>('me', 'PUT', input);
-    setState({ loaded: true, me, error: null });
-  }
+  const value = useMemo<MeState>(
+    () => ({
+      me: state.me,
+      save: async input => {
+        const { me } = await api<{ me: Me }>('me', 'PUT', input);
+        setState({ loaded: true, me, error: null });
+      },
+    }),
+    [state.me]
+  );
 
   if (!state.loaded)
     return (
@@ -69,7 +75,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
       </div>
     );
 
-  return <MeContext value={{ me: state.me, save }}>{children}</MeContext>;
+  return <MeContext value={value}>{children}</MeContext>;
 }
 
 export function useMeState(): MeState {
@@ -84,7 +90,7 @@ export function useMe(): { me: Me; save: MeState['save'] } {
   return { me, save };
 }
 
-export function accentColor(accent: Accent): string {
+function accentColor(accent: Accent): string {
   return accents.find(([id]) => id === accent)?.[2] ?? accents[0][2];
 }
 

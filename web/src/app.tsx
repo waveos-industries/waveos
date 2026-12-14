@@ -40,6 +40,7 @@ import {
   toast,
   WaveMark,
 } from './components/components';
+import { PersonCrest, accents, useMe } from './components/me';
 import { Dashboard } from './screens/dashboard';
 import { Sessions, SessionDetail } from './screens/sessions';
 import { TaskForm } from './components/task-form';
@@ -49,7 +50,7 @@ import { Automations } from './screens/automations';
 import { Budget, Settings, PlanDialog } from './screens/settings';
 import { Files, Terminal, Worktrees } from './screens/workspace';
 import { filtered } from './utils/model';
-import type { Tab, Task, View } from './types';
+import type { Accent, Tab, Task, View } from './types';
 
 const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] = [
   { id: 'home', title: 'Visão geral', icon: Home },
@@ -70,12 +71,6 @@ const navGroups: { label: string; views: View[] }[] = [
   { label: 'Agentes', views: ['agents', 'marketplace'] },
   { label: 'Projeto', views: ['worktrees', 'files', 'terminal', 'budget'] },
 ];
-
-const accents = [
-  ['orange', 'Laranja Coral', '#f96324'],
-  ['emerald', 'Verde Esmeralda', '#10b981'],
-  ['teal', 'Verde-Água (Teal)', '#14b8a6'],
-] as const;
 
 const firstTab: Tab = { key: 'home', view: 'home', title: 'Visão geral' };
 
@@ -148,10 +143,9 @@ export function App() {
   const [theme, setTheme] = useState(() =>
     localStorage.getItem('waveos.theme') === 'light' ? 'light' : 'dark'
   );
-  const [accent, setAccent] = useState<'orange' | 'emerald' | 'teal'>(() => {
-    const saved = localStorage.getItem('waveos.accent');
-    return saved === 'emerald' || saved === 'teal' || saved === 'orange' ? saved : 'orange';
-  });
+  const { me, save: saveMe } = useMe();
+  const [pendingAccent, setPendingAccent] = useState<Accent | null>(null);
+  const accent = pendingAccent ?? me.accent;
   const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -374,6 +368,18 @@ export function App() {
     );
   }
 
+  async function chooseAccent(id: Accent) {
+    if (id === me.accent) return;
+    setPendingAccent(id);
+    try {
+      await saveMe({ name: me.name, email: me.email, accent: id });
+    } catch (failure) {
+      toast(failure instanceof Error ? failure.message : String(failure), 'error');
+    } finally {
+      setPendingAccent(null);
+    }
+  }
+
   function openPalette() {
     setSearch('');
     setPaletteIndex(0);
@@ -530,7 +536,7 @@ export function App() {
               title={label}
               aria-label={label}
               aria-pressed={accent === id}
-              onClick={() => setAccent(id)}
+              onClick={() => void chooseAccent(id)}
             />
           ))}
         </div>
@@ -560,6 +566,15 @@ export function App() {
         >
           <Search size={15} />
           <kbd>⌘ K</kbd>
+        </button>
+        <button
+          type="button"
+          className="icon-button person-crest-button"
+          aria-label={`Abrir Você · ${me.name}`}
+          title={me.name}
+          onClick={() => navigate('settings')}
+        >
+          <PersonCrest me={me} size={26} />
         </button>
       </header>
       {menuOpen && (
