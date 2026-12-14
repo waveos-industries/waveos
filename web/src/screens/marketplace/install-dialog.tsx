@@ -56,9 +56,9 @@ export function ManualInstallDialog({
         </Field>
         <Field label="Nível de confiança">
           <select name="tier" defaultValue="unverified">
-            <option value="unverified">unverified (requer opt-in)</option>
-            <option value="community">community</option>
-            <option value="official">official</option>
+            <option value="unverified">{tierLabel('unverified')} (requer opt-in)</option>
+            <option value="community">{tierLabel('community')}</option>
+            <option value="official">{tierLabel('official')}</option>
           </select>
         </Field>
         <Field label="SHA-256 esperado (opcional)">
@@ -204,7 +204,7 @@ export function InstallDialog({
           <label className="setting-switch">
             <span>
               <strong>Confirmo que revisei esta extensão de terceiros</strong>
-              <small>Extensões community e unverified executam sob o perfil local.</small>
+              <small>Extensões da comunidade e não verificadas executam sob o perfil local.</small>
             </span>
             <input
               type="checkbox"

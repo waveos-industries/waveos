@@ -318,15 +318,10 @@ export function Files({ data, task }: { data: Snapshot; task?: Task }) {
   }
 
   function closeFile(path: string) {
-    setOpenFiles(previous => {
-      const next = previous.filter(item => item !== path);
-      if (selected === path) {
-        const index = previous.indexOf(path);
-        const fallback = next[Math.min(index, next.length - 1)] ?? null;
-        setSelected(fallback);
-      }
-      return next;
-    });
+    const next = openFiles.filter(item => item !== path);
+    if (selected === path)
+      setSelected(next[Math.min(openFiles.indexOf(path), next.length - 1)] ?? null);
+    setOpenFiles(next);
   }
 
   return (

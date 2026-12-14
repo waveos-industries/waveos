@@ -19,6 +19,21 @@ const priorityLabels: Record<Priority, string> = {
   urgent: 'Urgente',
 };
 
+export function WaveMark({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="3 2.5 26 26" aria-hidden="true">
+      <path
+        d="m6 12 5 10 5-13 5 13 5-10"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function PriorityBadge({ priority }: { priority?: Priority }) {
   if (!priority || priority === 'medium') return null;
   return <span className={`priority-badge priority-${priority}`}>{priorityLabels[priority]}</span>;

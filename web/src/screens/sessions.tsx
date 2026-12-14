@@ -632,7 +632,7 @@ export function SessionDetail({
 
   const delegated = subtasks(id, data.tasks, links ?? []);
 
-  async function action(name: string) {
+  async function action(name: 'run' | 'cancel') {
     setBusy(true);
     setActionError(null);
     try {
@@ -1088,7 +1088,7 @@ export function SessionDetail({
 
         {tab === 'runs' && (
           <div className="timeline">
-            <Runs taskId={id} agents={data.agents} />
+            <Runs taskId={id} taskState={task.state} agents={data.agents} />
           </div>
         )}
 

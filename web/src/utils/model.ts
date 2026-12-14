@@ -1,4 +1,4 @@
-import type { Agent, AgentInstance, ChildLink, RunOutcome, Task, TaskState } from '../types';
+import type { Agent, AgentInstance, ChildLink, RunOutcome, Task, TaskState, Turn } from '../types';
 export const activeStates: TaskState[] = ['Slicing', 'Routing', 'InProgress', 'Verifying'];
 export const stateNames: Record<TaskState, string> = {
   Planned: 'Na fila',
@@ -76,7 +76,12 @@ export function filtered(tasks: Task[], search: string) {
   );
 }
 export function command(value: string): string[] {
-  const result: unknown = JSON.parse(value);
+  let result: unknown;
+  try {
+    result = JSON.parse(value);
+  } catch {
+    result = null;
+  }
   if (
     !Array.isArray(result) ||
     !result.length ||
@@ -104,6 +109,17 @@ export function references(value: string): string[] | null {
 }
 export const clockTime = (millis: number | null) =>
   millis ? new Date(millis).toLocaleString('pt-BR') : 'sem registro';
+export const turnStatus = (status: Turn['status']) =>
+  ({
+    active: 'Em andamento',
+    completed: 'Concluído',
+    failed: 'Falhou',
+    canceled: 'Cancelado',
+    uncertain: 'Incerto',
+  })[status];
+export const canHandoff = (state: TaskState) => state === 'Planned' || state === 'NeedsYou';
+export const chosenAgent = (agents: { id: string }[], chosen: string) =>
+  agents.some(agent => agent.id === chosen) ? chosen : (agents[0]?.id ?? '');
 const loopOutcomes = {
   done: 'Concluído',
   no_op: 'Já satisfeito',
@@ -208,6 +224,7 @@ export const shortTime = (value: string) => {
     ? ''
     : new Date(time).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 };
+export const localTime = (value: string) => clockTime(eventTime(value));
 
 export interface DaySpend {
   day: string;

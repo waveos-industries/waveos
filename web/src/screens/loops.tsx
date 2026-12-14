@@ -20,7 +20,7 @@ function Timeline({ id, close }: { id: string; close: () => void }) {
   const { data, error } = useResource<LoopDetail>(`loop-runs/${id}`, 2000);
   const [failure, setFailure] = useState<string | null>(null);
   const [findings, setFindings] = useState('');
-  async function send(path: string, body?: unknown) {
+  async function send(path: 'decide' | 'resume' | 'cancel', body?: unknown) {
     setFailure(null);
     try {
       await api(`loop-runs/${id}/${path}`, 'POST', body);

@@ -2,10 +2,12 @@ import { useState } from 'react';
 import { api } from '../api/api';
 import { Button, ErrorBox, Field } from '../components/components';
 import type { Agent, HandoffPreview } from '../types';
+import { chosenAgent } from '../utils/model';
 
 export function Delegation({ sessionId, agents }: { sessionId: string | null; agents: Agent[] }) {
   const [preview, setPreview] = useState<HandoffPreview | null>(null);
-  const [agent, setAgent] = useState(agents[0]?.id ?? '');
+  const [chosen, setAgent] = useState('');
+  const agent = chosenAgent(agents, chosen);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   async function act(work: () => Promise<void>) {

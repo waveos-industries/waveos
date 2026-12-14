@@ -25,6 +25,7 @@ import type {
   Snapshot,
 } from '../../types';
 import { MarketplaceBrowse } from './browse';
+import { tierLabel } from './card';
 import { ExtensionDetailDialog } from './detail';
 import {
   ConfigureInputsDialog,
@@ -223,9 +224,9 @@ export function Marketplace({ data }: { data: Snapshot }) {
   async function toggleExtension(view: ExtensionView) {
     setError(null);
     try {
-      const action = view.enabled_for_active ? 'disable' : 'enable';
-      await api(`extensions/${encodeURIComponent(view.extension.name)}/${action}`, 'POST', {
+      await api(`extensions/${encodeURIComponent(view.extension.name)}/enablement`, 'PUT', {
         profile_id: data.active_profile,
+        enabled: !view.enabled_for_active,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao alterar estado da extensão');
@@ -249,9 +250,8 @@ export function Marketplace({ data }: { data: Snapshot }) {
     setTestingName(view.extension.name);
     try {
       const result = await api<ExtensionProbeResult>(
-        `extensions/${encodeURIComponent(view.extension.name)}/probe`,
-        'POST',
-        { profile_id: data.active_profile }
+        `extensions/${encodeURIComponent(view.extension.name)}/test?profile_id=${encodeURIComponent(data.active_profile)}`,
+        'POST'
       );
       setProbeResult(result);
     } catch (err) {
@@ -428,7 +428,7 @@ export function Marketplace({ data }: { data: Snapshot }) {
                               <strong>{matched?.name ?? view.extension.name}</strong>
                               <small className="mono">
                                 {' '}
-                                v{view.extension.version} · {view.extension.tier}
+                                v{view.extension.version} · {tierLabel(view.extension.tier)}
                               </small>
                             </span>
                           </button>

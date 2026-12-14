@@ -159,7 +159,7 @@ export function Settings({ data }: { data: Snapshot }) {
                     <span>
                       <strong>Permitir extensões não verificadas</strong>
                       <small>
-                        Habilita a instalação de pacotes unverified quando confirmados
+                        Habilita a instalação de pacotes não verificados quando confirmados
                         explicitamente na tela de instalação.
                       </small>
                     </span>
