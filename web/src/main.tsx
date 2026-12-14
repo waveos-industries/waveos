@@ -1,6 +1,8 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './app';
+import { MeProvider, useMeState } from './components/me';
+import { Boarding } from './screens/boarding';
 import './styles.css';
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
@@ -31,12 +33,19 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: string |
     );
   }
 }
+function Root() {
+  const { me, save } = useMeState();
+  return me ? <App /> : <Boarding save={save} />;
+}
+
 const root = document.getElementById('root');
 if (!root) throw new Error('Elemento raiz ausente');
 createRoot(root).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <MeProvider>
+        <Root />
+      </MeProvider>
     </ErrorBoundary>
   </StrictMode>
 );
