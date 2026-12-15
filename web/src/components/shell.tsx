@@ -136,16 +136,18 @@ export function Shell({
   task,
   cwd,
   docked = false,
+  scope,
 }: {
   project: string;
   task: string;
   cwd: string;
   docked?: boolean;
+  scope?: string;
 }) {
   const screenRef = useRef<HTMLDivElement>(null);
   const [generation, setGeneration] = useState(0);
   const [view, setView] = useState<View>({ state: 'connecting', opened: false, notice: '' });
-  const key = `${project}:${docked ? 'dock' : 'tab'}:${task}`;
+  const key = `${project}:${scope ?? (docked ? 'dock' : 'tab')}:${task}`;
 
   useEffect(() => {
     const screen = screenRef.current;

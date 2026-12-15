@@ -16,6 +16,7 @@ import {
   canHandoff,
   chosenAgent,
   localTime,
+  formatShellArgv,
 } from '../src/utils/model';
 import type { Task } from '../src/types';
 
@@ -114,6 +115,13 @@ describe('spend series', () => {
       { day: '2026-12-12', cost_micros: 0 },
     ]);
   });
+
+  test('preserves daily token counts when present', () => {
+    expect(spendSeries([{ day: '2026-12-12', cost_micros: 0, tokens: 4200 }], now, 2)).toEqual([
+      { day: '2026-12-11', cost_micros: 0, tokens: 0 },
+      { day: '2026-12-12', cost_micros: 0, tokens: 4200 },
+    ]);
+  });
 });
 
 describe('qa fixes', () => {
@@ -142,5 +150,13 @@ describe('qa fixes', () => {
       new Date(Date.UTC(2026, 11, 12, 13, 4, 5)).toLocaleString('pt-BR')
     );
     expect(localTime('2026-12-12 13:04:05')).not.toContain('2026-12-12');
+  });
+  test('formats verify argv arrays as copyable single-line shell commands', () => {
+    expect(formatShellArgv(['test', '-s', 'docs/marketplace-parity/duplicates.md'])).toBe(
+      'test -s docs/marketplace-parity/duplicates.md'
+    );
+    expect(formatShellArgv(['sh', '-c', 'echo "hello world"'])).toBe(`sh -c 'echo "hello world"'`);
+    expect(formatShellArgv(['grep', "don't", 'a.txt'])).toBe(`grep 'don'\\''t' a.txt`);
+    expect(formatShellArgv([])).toBe('');
   });
 });

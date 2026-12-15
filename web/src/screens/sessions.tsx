@@ -12,12 +12,19 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   FileCheck2,
+  FileCode2,
   GitBranch,
+  GitCompareArrows,
   GitFork,
   History,
+  Info,
   List,
+  Maximize2,
   MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Play,
   Plus,
@@ -25,11 +32,11 @@ import {
   Send,
   ShieldCheck,
   Square,
+  Terminal as TerminalIcon,
   Trash2,
   Undo2,
   Wrench,
   X,
-  Copy,
 } from 'lucide-react';
 import { api, useResource } from '../api/api';
 import { Crew, SessionList, agentName } from './crew';
@@ -48,12 +55,15 @@ import {
 } from '../components/components';
 import { Markdown } from '../components/markdown';
 import { PersonCrest, useMe } from '../components/me';
+import { Shell } from '../components/shell';
 import { conversationEvents, conversationPrompts, followConversation } from '../utils/conversation';
 import { Runs } from './runs';
+import { Diff, WorkspaceFilesPanel, type FileOpenOptions } from './workspace';
 import {
   activeStates,
   columns,
   filtered,
+  formatShellArgv,
   shortTime,
   stateNames,
   subtasks,
@@ -219,7 +229,6 @@ export function Sessions({
             aria-label="Buscar tarefas"
             placeholder="Buscar tarefas…"
           />
-          <kbd>⌘ K</kbd>
         </label>
         <span className="spacer" />
         <label className="compact-check">
@@ -248,7 +257,7 @@ export function Sessions({
           className="task-list"
           style={
             {
-              '--id-width': `${Math.max(6, ...tasks.map(task => task.id.length))}ch`,
+              '--id-width': `${Math.max(8, ...tasks.map(task => shortId(task.id).length))}ch`,
             } as CSSProperties
           }
         >
@@ -343,9 +352,11 @@ export function Sessions({
                     {items.map(task => (
                       <button key={task.id} className="session-card" onClick={() => open(task)}>
                         <div className="card-eyebrow">
-                          <span className="card-context">
+                          <span className="card-context" title={task.id}>
                             <GitBranch size={11} />
-                            {task.mode === 'worktree' ? `Worktree ${task.id}` : 'Branch local'}
+                            {task.mode === 'worktree'
+                              ? `Worktree ${shortId(task.id)}`
+                              : 'Branch local'}
                           </span>
                           <span className="spacer" />
                           <PriorityBadge priority={task.priority} />
@@ -407,7 +418,9 @@ function TaskLine({
 }) {
   return (
     <button className="task-line" onClick={onOpen}>
-      <span className="mono muted task-line-id">{task.id}</span>
+      <span className="mono muted task-line-id" title={task.id}>
+        {shortId(task.id)}
+      </span>
       <span className="task-line-title">
         <strong title={task.title}>{task.title}</strong>
         <PriorityBadge priority={task.priority} />
@@ -467,7 +480,7 @@ function EvidenceCard({ evidence }: { evidence: Evidence }) {
         <ChevronDown size={14} />
       </summary>
       <div>
-        <code>{JSON.stringify(evidence.command)}</code>
+        <code>{formatShellArgv(evidence.command)}</code>
         <pre>{evidence.output || 'O comando não produziu saída.'}</pre>
         <small className="break">SHA-256 {evidence.fingerprint}</small>
       </div>
@@ -577,16 +590,20 @@ function ConversationTimeline({ children, sent }: { children: ReactNode; sent: n
 export function SessionDetail({
   id,
   data,
+  visible = true,
   edit,
   openFiles,
   followup,
   open,
+  create,
 }: {
   open: (task: Task) => void;
+  create: () => void;
   id: string;
   data: Snapshot;
+  visible?: boolean;
   edit: (task: Task) => void;
-  openFiles: (task: Task) => void;
+  openFiles: (task: Task, options?: FileOpenOptions) => void;
   followup: (task: Task) => void;
 }) {
   const { me } = useMe();
@@ -599,6 +616,13 @@ export function SessionDetail({
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'conversation' | 'evidence' | 'context' | 'runs'>('conversation');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<'details' | 'diff' | 'files'>('details');
+  const [inspectorFile, setInspectorFile] = useState<string | null>(null);
+  const [compactSession, setCompactSession] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [verifyCopied, setVerifyCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [approve, setApprove] = useState(false);
@@ -607,8 +631,36 @@ export function SessionDetail({
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(0);
   const [rewindSeq, setRewindSeq] = useState<number | null>(null);
-  const now = useNow();
-  const { data: links } = useResource<ChildLink[]>('delegations', 3000);
+  const [since] = useState(() => new Date(Date.now() - 7 * 86_400_000).toISOString());
+  const sessionRef = useRef<HTMLDivElement>(null);
+  const activity = useActivity(since, visible);
+  const now = useNow(5000, visible);
+  const { data: links } = useResource<ChildLink[]>('delegations', 3000, visible);
+
+  useEffect(() => {
+    const element = sessionRef.current;
+    if (!element) return;
+    const sync = () => {
+      const width = element.getBoundingClientRect().width;
+      if (width > 0) setCompactSession(width <= 1000);
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [detail?.task.id, visible]);
+
+  useEffect(() => {
+    function toggleTerminal(event: KeyboardEvent) {
+      if (!event.ctrlKey || event.code !== 'Backquote' || !sessionRef.current?.offsetParent) return;
+      const pane = sessionRef.current.closest('.app-window');
+      if (pane && !pane.classList.contains('focused')) return;
+      event.preventDefault();
+      setTerminalOpen(value => !value);
+    }
+    window.addEventListener('keydown', toggleTerminal);
+    return () => window.removeEventListener('keydown', toggleTerminal);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -739,6 +791,41 @@ export function SessionDetail({
     }
   }
 
+  const verifyCommand = formatShellArgv(task.verify);
+  const terminalTask = task.workspace && task.mode === 'worktree' ? task.id : '';
+  const terminalCwd = task.workspace ?? data.project.path;
+
+  function openInspectorDiff() {
+    setInspectorTab('diff');
+    if (compactSession) {
+      setDrawerOpen(true);
+    } else {
+      setInspectorOpen(true);
+    }
+  }
+
+  function openInspectorFile(path: string) {
+    setInspectorFile(path);
+    setInspectorTab('files');
+    if (compactSession) {
+      setDrawerOpen(true);
+    } else {
+      setInspectorOpen(true);
+    }
+  }
+
+  async function copyVerify() {
+    if (!verifyCommand) return;
+    try {
+      await navigator.clipboard.writeText(verifyCommand);
+      setVerifyCopied(true);
+      toast('Comando copiado', 'success', 2000);
+      setTimeout(() => setVerifyCopied(false), 1800);
+    } catch {
+      toast('Não foi possível copiar o comando', 'error');
+    }
+  }
+
   const details = (
     <>
       <Crew data={data} task={task} delegated={delegated} open={open} />
@@ -793,14 +880,35 @@ export function SessionDetail({
       </dl>
 
       <h3>Verificação</h3>
-      <pre>{JSON.stringify(task.verify, null, 2)}</pre>
+      {verifyCommand ? (
+        <div className="verify-cmd">
+          <code>{verifyCommand}</code>
+          <button
+            type="button"
+            className="verify-copy"
+            aria-label="Copiar comando de verificação"
+            title="Copiar comando"
+            onClick={() => void copyVerify()}
+          >
+            {verifyCopied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+        </div>
+      ) : (
+        <p className="muted">Nenhum comando configurado</p>
+      )}
 
       <h3>Arquivos de contexto</h3>
       {task.adrs.length ? (
         task.adrs.map(path => (
-          <code key={path} className="path-row">
-            {path}
-          </code>
+          <button
+            type="button"
+            key={path}
+            className="path-row path-row-button"
+            title={`Abrir ${path}`}
+            onClick={() => openInspectorFile(path)}
+          >
+            <code>{path}</code>
+          </button>
         ))
       ) : (
         <p className="muted">Nenhum arquivo selecionado</p>
@@ -844,9 +952,77 @@ export function SessionDetail({
     </>
   );
 
+  const inspectorPanel = (
+    <>
+      <div className="inspector-head">
+        <div className="inspector-tabs" role="tablist" aria-label="Painel da tarefa">
+          {(
+            [
+              ['details', 'Detalhes', Info],
+              ['diff', 'Alterações', GitCompareArrows],
+              ['files', 'Arquivos', FileCode2],
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={inspectorTab === key}
+              className={inspectorTab === key ? 'selected' : ''}
+              onClick={() => setInspectorTab(key)}
+            >
+              <Icon size={13} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        {inspectorTab !== 'details' && (
+          <button
+            type="button"
+            className="icon-button inspector-action"
+            aria-label="Abrir arquivos em aba própria"
+            title="Abrir em aba própria"
+            onClick={() =>
+              openFiles(
+                task,
+                inspectorTab === 'diff' ? { mode: 'diff' } : { mode: 'files', file: inspectorFile }
+              )
+            }
+          >
+            <Maximize2 size={14} />
+          </button>
+        )}
+      </div>
+      {inspectorTab === 'details' ? (
+        <div className="inspector-scroll">{details}</div>
+      ) : inspectorTab === 'diff' ? (
+        <div className="inspector-pane">
+          <Diff task={task} enabled={visible} />
+        </div>
+      ) : (
+        <div className="inspector-pane">
+          <WorkspaceFilesPanel
+            task={task}
+            selected={inspectorFile}
+            onSelect={setInspectorFile}
+            enabled={visible}
+          />
+        </div>
+      )}
+    </>
+  );
+
   return (
-    <div className="session-detail">
-      <SessionList data={data} current={id} links={links ?? []} open={open} />
+    <div className="session-detail" ref={sessionRef}>
+      <SessionList
+        data={data}
+        current={id}
+        links={links ?? []}
+        activity={activity}
+        now={now}
+        open={open}
+        create={create}
+      />
       <section className="conversation">
         <div className="session-heading">
           <div className="session-title">
@@ -910,6 +1086,21 @@ export function SessionDetail({
                 Parar
               </Button>
             )}
+            <Button
+              icon={TerminalIcon}
+              tone={terminalOpen ? 'selected' : undefined}
+              title={terminalOpen ? 'Ocultar terminal (⌃`)' : 'Abrir terminal do worktree (⌃`)'}
+              onClick={() => setTerminalOpen(value => !value)}
+            >
+              <kbd>⌃`</kbd>
+            </Button>
+            <span className="inspector-toggle-wrap">
+              <Button
+                icon={inspectorOpen ? PanelRightClose : PanelRightOpen}
+                title={inspectorOpen ? 'Recolher painel direito' : 'Expandir painel direito'}
+                onClick={() => setInspectorOpen(value => !value)}
+              />
+            </span>
           </div>
         </div>
 
@@ -947,7 +1138,7 @@ export function SessionDetail({
           <ConversationTimeline key={id} sent={sent}>
             {conversationPrompts(task.prompt, detail.events).map((prompt, index) => (
               <Turn who={person} tone="user" key={index}>
-                <Markdown content={prompt} />
+                <Markdown content={prompt} onOpenFile={openInspectorFile} />
               </Turn>
             ))}
 
@@ -966,6 +1157,7 @@ export function SessionDetail({
                           ? event.payload
                           : JSON.stringify(event.payload)
                       }
+                      onOpenFile={openInspectorFile}
                     />
                     {canRewind && (
                       <div className="inline-actions">
@@ -1003,6 +1195,7 @@ export function SessionDetail({
                             ? event.payload
                             : `\`\`\`json\n${JSON.stringify(event.payload, null, 2)}\n\`\`\``
                         }
+                        onOpenFile={openInspectorFile}
                       />
                     </div>
                   </Turn>
@@ -1055,7 +1248,7 @@ export function SessionDetail({
                   <strong>Trabalho verificado</strong>
                   <p>Confira as alterações e as evidências antes de integrar.</p>
                 </div>
-                <Button icon={GitBranch} onClick={() => openFiles(task)}>
+                <Button icon={GitCompareArrows} onClick={openInspectorDiff}>
                   Ver alterações
                 </Button>
               </div>
@@ -1100,10 +1293,16 @@ export function SessionDetail({
           </div>
         )}
 
-        <details className="session-drawer">
-          <summary>Tripulação e detalhes</summary>
-          <div className="inspector">{details}</div>
-        </details>
+        {compactSession && (
+          <details
+            className="session-drawer"
+            open={drawerOpen}
+            onToggle={event => setDrawerOpen(event.currentTarget.open)}
+          >
+            <summary>Detalhes, alterações e arquivos</summary>
+            {drawerOpen && <div className="inspector">{inspectorPanel}</div>}
+          </details>
+        )}
 
         {tab === 'conversation' && task.state !== 'Canceled' && (
           <div className="session-composer-wrap">
@@ -1158,16 +1357,52 @@ export function SessionDetail({
             </div>
           </div>
         )}
+
+        {terminalOpen && (
+          <div className="session-terminal">
+            <div className="session-terminal-head">
+              <TerminalIcon size={13} />
+              <strong>Terminal</strong>
+              <span className="session-terminal-cwd mono" title={terminalCwd}>
+                {task.mode === 'worktree' && task.workspace
+                  ? `worktree · ${shortId(task.id)}`
+                  : data.project.name}
+              </span>
+              <span className="spacer" />
+              <kbd>⌃`</kbd>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Fechar terminal"
+                title="Fechar terminal (⌃`)"
+                onClick={() => setTerminalOpen(false)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <Shell
+              project={data.project.path}
+              task={terminalTask}
+              cwd={terminalCwd}
+              docked
+              scope={`session:${id}`}
+            />
+          </div>
+        )}
       </section>
 
-      <aside className="inspector">{details}</aside>
+      {!compactSession && inspectorOpen && (
+        <aside className={`inspector ${inspectorTab === 'details' ? '' : 'inspector-wide'}`}>
+          {inspectorPanel}
+        </aside>
+      )}
 
       {approve && (
         <Dialog title="Revisar e aprovar" onClose={() => setApprove(false)}>
           <div className="dialog-intro">
             <p>{task.reason}</p>
             <p>Verificação que será executada:</p>
-            <code>{JSON.stringify(task.verify)}</code>
+            <code>{verifyCommand || JSON.stringify(task.verify)}</code>
           </div>
           <AsyncForm
             label="Aprovar continuidade"

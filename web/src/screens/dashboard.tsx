@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, ArrowUpRight, Bot, FolderGit2, Plus, ShieldCheck } from 'lucide-react';
 import { useResource } from '../api/api';
 import { Button, PageHead, StateBadge } from '../components/components';
-import { activeStates, eventTime, usd } from '../utils/model';
+import { activeStates, eventTime, shortId, usd } from '../utils/model';
 import type { Detail, Evidence, Snapshot, Task, View } from '../types';
 import { Wave, buildWave, useActivity, useNow, type ActivityEvent } from '../components/wave';
 
@@ -54,6 +54,8 @@ export function Dashboard({
       : model.endpoint && model.name && model.input_micros_per_million > 0
   );
 
+  const visibleRows = rows.slice(0, ROWS);
+  const hasActivity = visibleRows.some(task => (activity[task.id]?.length ?? 0) > 0);
   const starts = Object.values(activity)
     .flat()
     .map(event => eventTime(event.at));
@@ -103,22 +105,28 @@ export function Dashboard({
       )}
 
       {rows.length ? (
-        <div className="timeline-table">
+        <div className={`timeline-table ${hasActivity ? '' : 'timeline-quiet'}`}>
           <div className="timeline-row timeline-head">
             <span>Tarefa</span>
-            <span className="timeline-ticks mono">
-              {ticks.map((tick, index) => (
-                <span key={index}>{tick}</span>
-              ))}
-            </span>
+            {hasActivity ? (
+              <span className="timeline-ticks mono">
+                {ticks.map((tick, index) => (
+                  <span key={index}>{tick}</span>
+                ))}
+              </span>
+            ) : (
+              <span className="timeline-quiet-label">
+                {range === 'today' ? 'Sem atividade hoje' : 'Sem atividade na semana'}
+              </span>
+            )}
             <span className="timeline-end">Gasto e situação</span>
           </div>
-          {rows.slice(0, ROWS).map(task => (
+          {visibleRows.map(task => (
             <button className="timeline-row" key={task.id} onClick={() => open(task)}>
               <span className="timeline-task">
                 <strong title={task.title}>{task.title}</strong>
-                <small>
-                  {task.id}
+                <small title={task.id}>
+                  {shortId(task.id)}
                   {task.agent ? `, ${task.agent}` : ''}
                 </small>
               </span>
@@ -127,7 +135,7 @@ export function Dashboard({
                   (activity[task.id] ?? []).map(event => event.at),
                   from,
                   now,
-                  BUCKETS
+                  hasActivity ? BUCKETS : 16
                 )}
                 state={task.state}
               />

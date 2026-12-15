@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { List } from 'lucide-react';
+import { GitBranch, List, Plus } from 'lucide-react';
 import { api } from '../api/api';
 import { Avatar } from '../components/avatar';
 import { Button, ErrorBox } from '../components/components';
+import { Wave, taskWave, type Activity } from '../components/wave';
 import { sessionTree, stateNames, taskAvatarState } from '../utils/model';
 import type { ChildLink, RunHistory, Snapshot, Task } from '../types';
 
@@ -15,12 +16,18 @@ export function SessionList({
   data,
   current,
   links,
+  activity,
+  now,
   open,
+  create,
 }: {
   data: Snapshot;
   current: string;
   links: ChildLink[];
+  activity: Activity;
+  now: number;
   open: (task: Task) => void;
+  create: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const tree = sessionTree(data.tasks, links, current);
@@ -37,21 +44,53 @@ export function SessionList({
         if (task.id !== current) open(task);
       }}
     >
-      <strong>{task.title}</strong>
-      <span>{stateNames[task.state]}</span>
+      <span className="session-row-top">
+        <span className={`session-row-dot state-${task.state}`} aria-hidden="true" />
+        <strong>{task.title}</strong>
+        <span className="session-mini-wave">
+          <Wave
+            values={taskWave(activity[task.id] ?? [], task.state, 16, now)}
+            state={task.state}
+          />
+        </span>
+      </span>
+      <span className="session-row-meta">
+        <span>{stateNames[task.state]}</span>
+        {task.mode === 'worktree' && task.workspace && (
+          <span className="session-row-wt" title={task.workspace}>
+            <GitBranch size={10} />
+            worktree
+          </span>
+        )}
+      </span>
     </button>
   );
   return (
     <nav className={`session-list ${expanded ? 'expanded' : ''}`} aria-label="Sessões">
-      <button
-        type="button"
-        className="session-list-toggle"
-        aria-label="Mostrar sessões"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(value => !value)}
-      >
-        <List size={15} />
-      </button>
+      <div className="session-list-head">
+        <button
+          type="button"
+          className="session-list-toggle"
+          aria-label="Mostrar sessões"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}
+        >
+          <List size={15} />
+        </button>
+        <span className="session-list-title">Sessões</span>
+        <button
+          type="button"
+          className="session-new-btn"
+          title="Nova tarefa"
+          onClick={() => {
+            setExpanded(false);
+            create();
+          }}
+        >
+          <Plus size={13} />
+          <span>Nova tarefa</span>
+        </button>
+      </div>
       <div className="session-rows">
         {tree.needs.length > 0 && (
           <>
@@ -61,7 +100,7 @@ export function SessionList({
         )}
         {tree.rest.length > 0 && (
           <>
-            <h3>Sessões</h3>
+            {tree.needs.length > 0 && <h3>Sessões</h3>}
             {tree.rest.map(item => row(item.task, item.depth))}
           </>
         )}

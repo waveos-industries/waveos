@@ -33,12 +33,13 @@ export async function api<T>(
   return data as T;
 }
 
-export function useResource<T>(path: string, interval = 0) {
+export function useResource<T>(path: string, interval = 0, enabled = true) {
   const [state, setState] = useState<{ data: T | null; error: string | null }>({
     data: null,
     error: null,
   });
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let disposed = false;
@@ -61,7 +62,7 @@ export function useResource<T>(path: string, interval = 0) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [path, interval]);
+  }, [path, interval, enabled]);
   return state;
 }
 

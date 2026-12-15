@@ -229,10 +229,12 @@ export const localTime = (value: string) => clockTime(eventTime(value));
 export interface DaySpend {
   day: string;
   cost_micros: number;
+  tokens?: number;
 }
 
 export function spendSeries(days: DaySpend[], now: number, count: number): DaySpend[] {
-  const costs = new Map(days.map(item => [item.day, item.cost_micros]));
+  const byDay = new Map(days.map(item => [item.day, item]));
+  const hasTokens = days.some(item => typeof item.tokens === 'number');
   return Array.from({ length: count }, (_, index) => {
     const date = new Date(now);
     date.setDate(date.getDate() - (count - 1 - index));
@@ -241,7 +243,10 @@ export function spendSeries(days: DaySpend[], now: number, count: number): DaySp
       String(date.getMonth() + 1).padStart(2, '0'),
       String(date.getDate()).padStart(2, '0'),
     ].join('-');
-    return { day, cost_micros: costs.get(day) ?? 0 };
+    const entry = byDay.get(day);
+    return hasTokens
+      ? { day, cost_micros: entry?.cost_micros ?? 0, tokens: entry?.tokens ?? 0 }
+      : { day, cost_micros: entry?.cost_micros ?? 0 };
   });
 }
 
@@ -260,4 +265,14 @@ export function terminalPath(task: string): string {
 
 export function shortId(id: string) {
   return id.length > 18 ? `${id.slice(0, 10)}…${id.slice(-4)}` : id;
+}
+
+export function formatShellArgv(argv: readonly string[]): string {
+  return argv
+    .map(arg => {
+      if (arg === '') return "''";
+      if (/^[a-zA-Z0-9_@%+=:,./-]+$/.test(arg)) return arg;
+      return `'${arg.replace(/'/g, "'\\''")}'`;
+    })
+    .join(' ');
 }

@@ -26,7 +26,7 @@ import {
   PageHead,
   toast,
 } from '../components/components';
-import { spendSeries, usd, type DaySpend } from '../utils/model';
+import { shortId, spendSeries, usd, type DaySpend } from '../utils/model';
 import { useNow } from '../components/wave';
 import { PersonCrest, useMe } from '../components/me';
 import { MeFields } from './boarding';
@@ -627,6 +627,13 @@ function MarketplaceSourcesSection({
   );
 }
 
+function formatCompactTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace('.', ',')}M`;
+  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
+  if (value >= 1000) return `${(value / 1000).toFixed(1).replace('.', ',')}k`;
+  return String(value);
+}
+
 export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => void }) {
   const spent = data.tasks.reduce((sum, task) => sum + task.spent_micros, 0);
   const tokens = data.tasks.reduce((sum, task) => sum + task.used_tokens, 0);
@@ -657,6 +664,7 @@ export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => v
     URL.revokeObjectURL(url);
   }
   const [range, setRange] = useState(7);
+  const [metricChoice, setMetricChoice] = useState<'cost' | 'tokens' | null>(null);
   const now = useNow();
   const [since] = useState(() => new Date(Date.now() - 31 * 86_400_000).toISOString());
   const spend = useResource<{ days: DaySpend[] }>(
@@ -664,7 +672,14 @@ export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => v
     5000
   ).data;
   const series = spendSeries(spend?.days ?? [], now, range);
-  const peak = Math.max(1, ...series.map(item => item.cost_micros));
+  const hasDailySpend = series.some(item => item.cost_micros > 0);
+  const hasDailyTokens = series.some(item => (item.tokens ?? 0) > 0);
+  const metric =
+    metricChoice ??
+    (!hasDailySpend && spent === 0 && (hasDailyTokens || tokens > 0) ? 'tokens' : 'cost');
+  const values = series.map(item => (metric === 'tokens' ? (item.tokens ?? 0) : item.cost_micros));
+  const hasSeriesData = values.some(value => value > 0);
+  const peak = Math.max(1, ...values);
 
   return (
     <div className="page-content">
@@ -705,19 +720,60 @@ export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => v
         </div>
       </div>
       <figure className="spend-chart">
-        <figcaption>Gasto por dia</figcaption>
-        <ol>
-          {series.map((item, index) => {
-            const label = `${item.day.slice(8)}/${item.day.slice(5, 7)}`;
-            return (
-              <li key={item.day} title={`${label}: ${usd(item.cost_micros)}`}>
-                <b>{item.cost_micros > 0 && usd(item.cost_micros)}</b>
-                <i style={{ height: `${(item.cost_micros / peak) * 100}px` }} />
-                <span>{range === 7 || (series.length - 1 - index) % 5 === 0 ? label : ''}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <figcaption className="spend-chart-head">
+          <span>{metric === 'tokens' ? 'Tokens por dia' : 'Gasto por dia'}</span>
+          <div className="view-toggle" role="group" aria-label="Métrica do gráfico">
+            <button
+              type="button"
+              className={metric === 'tokens' ? 'selected' : ''}
+              aria-pressed={metric === 'tokens'}
+              onClick={() => setMetricChoice('tokens')}
+            >
+              Tokens
+            </button>
+            <button
+              type="button"
+              className={metric === 'cost' ? 'selected' : ''}
+              aria-pressed={metric === 'cost'}
+              onClick={() => setMetricChoice('cost')}
+            >
+              Gasto
+            </button>
+          </div>
+        </figcaption>
+        {hasSeriesData ? (
+          <ol>
+            {series.map((item, index) => {
+              const label = `${item.day.slice(8)}/${item.day.slice(5, 7)}`;
+              const raw = values[index];
+              const tooltip =
+                metric === 'tokens'
+                  ? `${label}: ${raw.toLocaleString('pt-BR')} tokens`
+                  : `${label}: ${usd(raw)}`;
+              const barHeight = raw > 0 ? Math.max(3, Math.round((raw / peak) * 100)) : 0;
+              return (
+                <li key={item.day} title={tooltip}>
+                  <b>{raw > 0 && (metric === 'tokens' ? formatCompactTokens(raw) : usd(raw))}</b>
+                  <i style={{ height: `${barHeight}px` }} />
+                  <span>{range === 7 || (series.length - 1 - index) % 5 === 0 ? label : ''}</span>
+                </li>
+              );
+            })}
+          </ol>
+        ) : (
+          <div className="spend-chart-empty">
+            <p className="muted">
+              {metric === 'tokens'
+                ? `Nenhum token registrado nos últimos ${range} dias.`
+                : `Nenhum gasto registrado nos últimos ${range} dias.`}
+            </p>
+            {metric === 'cost' && hasDailyTokens && (
+              <Button tone="quiet" onClick={() => setMetricChoice('tokens')}>
+                Ver tokens por dia
+              </Button>
+            )}
+          </div>
+        )}
       </figure>
       <div className="table-scroll">
         <table>
@@ -736,7 +792,7 @@ export function Budget({ data, open }: { data: Snapshot; open: (task: Task) => v
                 <td>
                   <button className="table-link" onClick={() => open(task)}>
                     {task.title}
-                    <small>{task.id}</small>
+                    <small title={task.id}>{shortId(task.id)}</small>
                   </button>
                 </td>
                 <td className="mono">{usd(task.spent_micros)}</td>
