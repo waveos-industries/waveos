@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   FileCode2,
@@ -150,6 +151,15 @@ function FileTreeBranch({
   );
 }
 
+export interface FileOpenOptions {
+  mode?: 'files' | 'diff';
+  file?: string | null;
+}
+
+export interface FileOpenRequest extends FileOpenOptions {
+  id: number;
+}
+
 export function Worktrees({
   data,
   openFiles,
@@ -157,7 +167,7 @@ export function Worktrees({
   openTerminal,
 }: {
   data: Snapshot;
-  openFiles: (task?: Task) => void;
+  openFiles: (task?: Task, options?: FileOpenOptions) => void;
   open: (task: Task) => void;
   openTerminal: () => void;
 }) {
@@ -202,7 +212,7 @@ export function Worktrees({
               }
             >
               <StateBadge task={task} />
-              <Button icon={GitCompareArrows} onClick={() => openFiles(task)}>
+              <Button icon={GitCompareArrows} onClick={() => openFiles(task, { mode: 'diff' })}>
                 Ver diff
               </Button>
               <Button
@@ -279,18 +289,38 @@ export function Worktrees({
   );
 }
 
-export function Files({ data, task }: { data: Snapshot; task?: Task }) {
-  const [openFiles, setOpenFiles] = useState<string[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+export function Files({
+  data,
+  task,
+  request,
+}: {
+  data: Snapshot;
+  task?: Task;
+  request?: FileOpenRequest;
+}) {
+  const [openFiles, setOpenFiles] = useState<string[]>(() => (request?.file ? [request.file] : []));
+  const [selected, setSelected] = useState<string | null>(() => request?.file ?? null);
   const [search, setSearch] = useState('');
-  const [mode, setMode] = useState<'files' | 'diff'>('files');
+  const [mode, setMode] = useState<'files' | 'diff'>(() => request?.mode ?? 'files');
+  const [appliedRequestId, setAppliedRequestId] = useState<number | undefined>(() => request?.id);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [docked, setDocked] = useState(false);
   const screenRef = useRef<HTMLDivElement>(null);
 
+  if (request && request.id !== appliedRequestId) {
+    setAppliedRequestId(request.id);
+    if (request.mode) setMode(request.mode);
+    if (request.file) {
+      if (!openFiles.includes(request.file)) setOpenFiles([...openFiles, request.file]);
+      setSelected(request.file);
+    }
+  }
+
   useEffect(() => {
     function toggle(event: KeyboardEvent) {
       if (!event.ctrlKey || event.code !== 'Backquote' || !screenRef.current?.offsetParent) return;
+      const pane = screenRef.current.closest('.app-window');
+      if (pane && !pane.classList.contains('focused')) return;
       event.preventDefault();
       setDocked(value => !value);
     }
@@ -493,10 +523,94 @@ function parseUnifiedDiff(diff: string): ParsedDiffLine[] {
   return result;
 }
 
-function Diff({ task }: { task?: Task }) {
+export function WorkspaceFilesPanel({
+  task,
+  selected,
+  onSelect,
+  enabled = true,
+}: {
+  task?: Task;
+  selected: string | null;
+  onSelect: (path: string | null) => void;
+  enabled?: boolean;
+}) {
+  const [search, setSearch] = useState('');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const suffix = task ? `?task=${encodeURIComponent(task.id)}` : '';
+  const { data: listing, error } = useResource<{ root: string; files: string[] }>(
+    `files${suffix}`,
+    5000,
+    enabled
+  );
+
+  const visibleFiles = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return (listing?.files ?? []).filter(path => !term || path.toLowerCase().includes(term));
+  }, [listing, search]);
+
+  const tree = useMemo(() => buildFileTree(visibleFiles), [visibleFiles]);
+
+  if (selected) {
+    return (
+      <div className="inspector-file-viewer">
+        <button type="button" className="inspector-file-back" onClick={() => onSelect(null)}>
+          <ChevronLeft size={14} />
+          Voltar para arquivos
+        </button>
+        <Editor
+          key={`${task?.id ?? 'root'}:${selected}`}
+          path={selected}
+          task={task}
+          onClose={() => onSelect(null)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="inspector-files-panel">
+      <label className="search-box">
+        <Search size={14} />
+        <input
+          aria-label="Filtrar arquivos"
+          placeholder="Filtrar arquivos…"
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+        />
+      </label>
+      <div className="tree-scroll">
+        <ErrorBox message={error} />
+        {!listing && !error && <Loading />}
+        {listing && visibleFiles.length > 0 && (
+          <FileTreeBranch
+            nodes={tree}
+            depth={0}
+            selected={selected}
+            mode="files"
+            expanded={expanded}
+            forceExpand={search.trim().length > 0}
+            onToggleDir={path =>
+              setExpanded(previous => ({ ...previous, [path]: !previous[path] }))
+            }
+            onSelectFile={onSelect}
+          />
+        )}
+        {listing && !listing.files.length && (
+          <p className="empty-table">Nenhum arquivo listado pelo Git.</p>
+        )}
+        {listing && listing.files.length > 0 && !visibleFiles.length && (
+          <p className="empty-table">Nenhum arquivo corresponde ao filtro.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function Diff({ task, enabled = true }: { task?: Task; enabled?: boolean }) {
   const { data, error } = useResource<{ diff: string; truncated: boolean; exit_code: number }>(
     `diff${task ? `?task=${encodeURIComponent(task.id)}` : ''}`,
-    2500
+    2500,
+    enabled
   );
   const diffText = data?.diff;
   const parsed = useMemo(() => (diffText ? parseUnifiedDiff(diffText) : []), [diffText]);

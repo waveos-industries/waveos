@@ -40,7 +40,7 @@ import {
   toast,
   WaveMark,
 } from './components/components';
-import { PersonCrest, accents, useMe } from './components/me';
+import { PersonCrest, useMe } from './components/me';
 import { Dashboard } from './screens/dashboard';
 import { Sessions, SessionDetail } from './screens/sessions';
 import { TaskForm } from './components/task-form';
@@ -48,9 +48,25 @@ import { Agents } from './screens/agents';
 import { Marketplace } from './screens/marketplace';
 import { Automations } from './screens/automations';
 import { Budget, Settings, PlanDialog } from './screens/settings';
-import { Files, Terminal, Worktrees } from './screens/workspace';
+import {
+  Files,
+  Terminal,
+  Worktrees,
+  type FileOpenOptions,
+  type FileOpenRequest,
+} from './screens/workspace';
+import {
+  closeTabInLayout,
+  firstTab,
+  isSessionTab,
+  navigateLayout,
+  normalizeLayout,
+  openTabInLayout,
+  shouldShowTabStrip,
+  type LayoutState,
+} from './utils/layout';
 import { filtered } from './utils/model';
-import type { Accent, Tab, Task, View } from './types';
+import type { Tab, Task, View } from './types';
 
 const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] = [
   { id: 'home', title: 'Visão geral', icon: Home },
@@ -72,9 +88,7 @@ const navGroups: { label: string; views: View[] }[] = [
   { label: 'Projeto', views: ['worktrees', 'files', 'terminal', 'budget'] },
 ];
 
-const firstTab: Tab = { key: 'home', view: 'home', title: 'Visão geral' };
-
-function loadLayout(): { tabs: Tab[]; active: string; split: boolean } {
+function loadLayout(): LayoutState {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem('waveos.layout') || 'null');
     if (parsed && typeof parsed === 'object' && 'tabs' in parsed && Array.isArray(parsed.tabs)) {
@@ -88,22 +102,15 @@ function loadLayout(): { tabs: Tab[]; active: string; split: boolean } {
         )
       );
       if (tabs.length) {
-        return {
-          tabs,
-          active:
-            'active' in parsed &&
-            typeof parsed.active === 'string' &&
-            tabs.some(tab => tab.key === parsed.active)
-              ? parsed.active
-              : tabs[0].key,
-          split: false,
-        };
+        const active =
+          'active' in parsed && typeof parsed.active === 'string' ? parsed.active : undefined;
+        return normalizeLayout(tabs, active);
       }
     }
   } catch {
-    return { tabs: [firstTab], active: 'home', split: false };
+    return { tabs: [firstTab], active: firstTab.key, split: false };
   }
-  return { tabs: [firstTab], active: 'home', split: false };
+  return { tabs: [firstTab], active: firstTab.key, split: false };
 }
 
 function loadSplitRatio(): number {
@@ -134,20 +141,48 @@ export function App() {
   const [editing, setEditing] = useState<Task | null>(null);
   const [planning, setPlanning] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
-  const [railExpanded, setRailExpanded] = useState(
+  const [railPreference, setRailPreference] = useState(
     () => localStorage.getItem('waveos.sidebar') !== 'collapsed'
   );
+  const [sessionRailOverride, setSessionRailOverride] = useState<{
+    key: string;
+    expanded: boolean;
+  } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [peek, setPeek] = useState<false | 'open' | 'closing'>(false);
   const peekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [theme, setTheme] = useState(() =>
     localStorage.getItem('waveos.theme') === 'light' ? 'light' : 'dark'
   );
-  const { me, save: saveMe } = useMe();
-  const [pendingAccent, setPendingAccent] = useState<Accent | null>(null);
-  const accent = pendingAccent ?? me.accent;
+  const { me } = useMe();
+  const accent = me.accent;
   const [settingsVisit, setSettingsVisit] = useState(0);
+  const [fileRequests, setFileRequests] = useState<Record<string, FileOpenRequest>>({});
+  const fileRequestSeq = useRef(0);
   const stageRef = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [tabFade, setTabFade] = useState({ left: false, right: false });
+
+  const active = layout.tabs.find(tab => tab.key === layout.active) ?? layout.tabs[0];
+  const secondary = layout.split ? layout.tabs.find(tab => tab.key !== active.key) : undefined;
+  const inSessionDetail = isSessionTab(active) || isSessionTab(secondary);
+  const railExpanded = inSessionDetail
+    ? sessionRailOverride?.key === active.key
+      ? sessionRailOverride.expanded
+      : false
+    : railPreference;
+  const showTabStrip = shouldShowTabStrip(layout);
+  const showDockTip = !railExpanded && !peek && !menuOpen;
+
+  function syncTabFade() {
+    const element = tabsRef.current;
+    if (!element) return;
+    const left = element.scrollLeft > 1;
+    const right = element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
+    setTabFade(previous =>
+      previous.left === left && previous.right === right ? previous : { left, right }
+    );
+  }
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -160,18 +195,29 @@ export function App() {
   }, [accent]);
 
   useEffect(() => {
-    localStorage.setItem('waveos.sidebar', railExpanded ? 'expanded' : 'collapsed');
-  }, [railExpanded]);
+    localStorage.setItem('waveos.sidebar', railPreference ? 'expanded' : 'collapsed');
+  }, [railPreference]);
 
   useEffect(() => {
     localStorage.setItem('waveos.layout', JSON.stringify(layout));
   }, [layout]);
 
   useEffect(() => {
+    if (!showTabStrip) return;
     document
       .getElementById(`tab-${layout.active}`)
       ?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [layout.active, data]);
+    const element = tabsRef.current;
+    if (!element) return;
+    syncTabFade();
+    const frame = requestAnimationFrame(syncTabFade);
+    const observer = new ResizeObserver(syncTabFade);
+    observer.observe(element);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [layout.active, layout.tabs.length, showTabStrip, railExpanded, data]);
 
   useEffect(() => {
     localStorage.setItem('waveos.splitRatio', String(splitRatio));
@@ -228,19 +274,22 @@ export function App() {
     peekTimer.current = setTimeout(() => setPeek(false), 220);
   }
 
-  function addTab(tab: Tab) {
+  function resetTransientNavigation() {
+    clearTimeout(peekTimer.current);
+    setPeek(false);
     setMenuOpen(false);
-    setLayout(previous => ({
-      ...previous,
-      active: tab.key,
-      tabs: previous.tabs.some(item => item.key === tab.key)
-        ? previous.tabs
-        : [...previous.tabs, tab],
-    }));
+    setSessionRailOverride(null);
+  }
+
+  function addTab(tab: Tab) {
+    resetTransientNavigation();
+    setLayout(previous => openTabInLayout(previous, tab));
   }
 
   function navigate(view: View) {
-    addTab({ key: view, view, title: views.find(item => item.id === view)?.title ?? view });
+    const title = views.find(item => item.id === view)?.title ?? view;
+    resetTransientNavigation();
+    setLayout(previous => navigateLayout(previous, view, title));
     setPalette(false);
   }
 
@@ -254,6 +303,7 @@ export function App() {
     const key = `task:${task.id}`;
     const tab: Tab = { key, view: 'sessions', task: task.id, title: task.title };
     upsert(task);
+    resetTransientNavigation();
     setLayout(previous => ({
       ...previous,
       active: key,
@@ -263,25 +313,32 @@ export function App() {
     }));
   }
 
-  function files(task?: Task) {
+  function files(task?: Task, options?: FileOpenOptions) {
+    const key = task ? `files:${task.id}` : 'files';
+    if (options && (options.mode || options.file)) {
+      fileRequestSeq.current += 1;
+      const request: FileOpenRequest = {
+        id: fileRequestSeq.current,
+        mode: options.mode,
+        file: options.file,
+      };
+      setFileRequests(previous => ({ ...previous, [key]: request }));
+    }
+    if (!task) {
+      navigate('files');
+      return;
+    }
     addTab({
-      key: task ? `files:${task.id}` : 'files',
+      key,
       view: 'files',
-      title: task ? `Arquivos · ${task.title}` : 'Arquivos',
-      task: task?.id,
+      title: `Arquivos · ${task.title}`,
+      task: task.id,
     });
   }
 
   function closeTab(key: string) {
-    setLayout(previous => {
-      const tabs = previous.tabs.filter(tab => tab.key !== key);
-      return {
-        ...previous,
-        tabs: tabs.length ? tabs : [firstTab],
-        active: previous.active === key ? (tabs.at(-1)?.key ?? 'home') : previous.active,
-        split: previous.split && tabs.length > 1,
-      };
-    });
+    setSessionRailOverride(null);
+    setLayout(previous => closeTabInLayout(previous, key));
   }
 
   function toggleSplit() {
@@ -296,8 +353,6 @@ export function App() {
     );
   }
 
-  const active = layout.tabs.find(tab => tab.key === layout.active) ?? layout.tabs[0];
-  const secondary = layout.split ? layout.tabs.find(tab => tab.key !== active.key) : undefined;
   const needs = data?.tasks.filter(task => task.state === 'NeedsYou').length ?? 0;
   const running =
     data?.tasks.filter(task =>
@@ -359,26 +414,16 @@ export function App() {
       >
         <view.icon size={17} strokeWidth={1.6} />
         <span className="dock-label">{view.title}</span>
-        <span className="dock-tip" aria-hidden="true">
-          {view.title}
-        </span>
+        {showDockTip && (
+          <span className="dock-tip" aria-hidden="true">
+            {view.title}
+          </span>
+        )}
         {view.id === 'sessions' && needs > 0 && (
           <span className="dock-count">{needs > 9 ? '9+' : needs}</span>
         )}
       </button>
     );
-  }
-
-  async function chooseAccent(id: Accent) {
-    if (id === me.accent || pendingAccent) return;
-    setPendingAccent(id);
-    try {
-      await saveMe({ name: me.name, email: me.email, accent: id });
-    } catch (failure) {
-      toast(failure instanceof Error ? failure.message : String(failure), 'error');
-    } finally {
-      setPendingAccent(null);
-    }
   }
 
   function openPalette() {
@@ -388,7 +433,7 @@ export function App() {
     setMenuOpen(false);
   }
 
-  function surface(tab: Tab) {
+  function surface(tab: Tab, visible: boolean) {
     if (!data) {
       return (
         <div className="startup">
@@ -408,9 +453,11 @@ export function App() {
           id={task.id}
           key={task.id}
           data={data}
+          visible={visible}
           edit={setEditing}
           open={next => switchSession(task.id, next)}
           openFiles={files}
+          create={() => setCreating(true)}
           followup={next => {
             setEditing(null);
             setSeed(next);
@@ -448,7 +495,7 @@ export function App() {
           />
         );
       case 'files':
-        return <Files key={tab.key} data={data} task={task} />;
+        return <Files key={tab.key} data={data} task={task} request={fileRequests[tab.key]} />;
       case 'terminal':
         return <Terminal data={data} />;
       case 'budget':
@@ -513,7 +560,6 @@ export function App() {
           </select>
         )}
         <nav className="app-menus" aria-label="Menus do aplicativo">
-          <button onClick={() => setCreating(true)}>Nova tarefa</button>
           <button onClick={() => setPlanning(true)}>Planejar</button>
         </nav>
         <span className="spacer" />
@@ -527,20 +573,6 @@ export function App() {
               ? 'Reconectando…'
               : 'Conectando…'}
         </span>
-        <div className="accent-switcher" role="group" aria-label="Cor de identidade">
-          {accents.map(([id, label, color]) => (
-            <button
-              key={id}
-              type="button"
-              className={`accent-swatch ${accent === id ? 'active' : ''}`}
-              style={{ background: color }}
-              title={label}
-              aria-label={label}
-              aria-pressed={accent === id}
-              onClick={() => void chooseAccent(id)}
-            />
-          ))}
-        </div>
         <button
           className={`attention-button ${needs ? 'has-attention' : ''}`}
           aria-label={`${needs} decisões pendentes`}
@@ -613,7 +645,11 @@ export function App() {
             onClick={() => {
               clearTimeout(peekTimer.current);
               setPeek(false);
-              setRailExpanded(previous => !previous);
+              if (inSessionDetail) {
+                setSessionRailOverride({ key: active.key, expanded: !railExpanded });
+              } else {
+                setRailPreference(previous => !previous);
+              }
             }}
           >
             {railExpanded ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
@@ -630,87 +666,94 @@ export function App() {
         <div className="dock-bottom">{navButton('settings')}</div>
       </aside>
 
-      <main className="desktop" id="workspace">
-        <div className="tab-strip">
-          <div
-            className="tabs"
-            role="tablist"
-            aria-label="Abas abertas"
-            onKeyDown={event => {
-              if (
-                !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) ||
-                (event.target as HTMLElement).getAttribute('role') !== 'tab'
-              ) {
-                return;
-              }
-              event.preventDefault();
-              const tabs = Array.from(
-                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
-              );
-              const current = tabs.indexOf(event.target as HTMLButtonElement);
-              const index =
-                event.key === 'Home'
-                  ? 0
-                  : event.key === 'End'
-                    ? tabs.length - 1
-                    : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-              tabs[index]?.click();
-              tabs[index]?.focus();
-            }}
-          >
-            {layout.tabs.map(tab => {
-              const Icon =
-                tab.task && tab.view === 'sessions'
-                  ? MessageSquare
-                  : (views.find(view => view.id === tab.view)?.icon ?? Home);
-              return (
-                <div
-                  className={`desktop-tab ${active.key === tab.key ? 'active' : ''}`}
-                  key={tab.key}
-                >
-                  <button
-                    role="tab"
-                    id={`tab-${tab.key}`}
-                    tabIndex={active.key === tab.key ? 0 : -1}
-                    aria-selected={active.key === tab.key}
-                    aria-controls={`panel-${tab.key}`}
-                    onClick={() => setLayout(previous => ({ ...previous, active: tab.key }))}
-                  >
-                    <Icon size={14} />
-                    <span>{tab.title}</span>
-                  </button>
-                  <button
-                    className="close-tab"
-                    aria-label={`Fechar aba ${tab.title}`}
-                    onClick={() => closeTab(tab.key)}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
-            <button
-              className="new-tab"
-              aria-label="Abrir aplicativo"
-              title="Abrir aplicativo"
-              onClick={() => {
-                setSearch('');
-                setPaletteIndex(0);
-                setPalette(true);
+      <main className={`desktop ${showTabStrip ? '' : 'no-tabs'}`} id="workspace">
+        {showTabStrip && (
+          <div className="tab-strip">
+            <div
+              ref={tabsRef}
+              className={`tabs ${tabFade.left ? 'fade-left' : ''} ${tabFade.right ? 'fade-right' : ''}`}
+              role="tablist"
+              aria-label="Abas abertas"
+              onScroll={syncTabFade}
+              onKeyDown={event => {
+                if (
+                  !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) ||
+                  (event.target as HTMLElement).getAttribute('role') !== 'tab'
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                const tabs = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+                );
+                const current = tabs.indexOf(event.target as HTMLButtonElement);
+                const index =
+                  event.key === 'Home'
+                    ? 0
+                    : event.key === 'End'
+                      ? tabs.length - 1
+                      : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) %
+                        tabs.length;
+                tabs[index]?.click();
+                tabs[index]?.focus();
               }}
             >
-              <Plus size={15} />
-            </button>
+              {layout.tabs.map(tab => {
+                const Icon =
+                  tab.task && tab.view === 'sessions'
+                    ? MessageSquare
+                    : (views.find(view => view.id === tab.view)?.icon ?? Home);
+                return (
+                  <div
+                    className={`desktop-tab ${active.key === tab.key ? 'active' : ''}`}
+                    key={tab.key}
+                  >
+                    <button
+                      role="tab"
+                      id={`tab-${tab.key}`}
+                      tabIndex={active.key === tab.key ? 0 : -1}
+                      aria-selected={active.key === tab.key}
+                      aria-controls={`panel-${tab.key}`}
+                      title={tab.title}
+                      onClick={() => {
+                        setSessionRailOverride(null);
+                        setLayout(previous => ({ ...previous, active: tab.key }));
+                      }}
+                    >
+                      <Icon size={14} />
+                      <span>{tab.title}</span>
+                    </button>
+                    <button
+                      className="close-tab"
+                      aria-label={`Fechar aba ${tab.title}`}
+                      onClick={() => closeTab(tab.key)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="tab-strip-actions">
+              <button
+                className="new-tab"
+                aria-label="Abrir aplicativo ou tarefa"
+                title="Abrir aplicativo ou tarefa"
+                onClick={openPalette}
+              >
+                <Plus size={15} />
+              </button>
+              <button
+                className={`split-control ${layout.split ? 'active' : ''}`}
+                onClick={toggleSplit}
+                aria-label={layout.split ? 'Fechar divisão' : 'Dividir painéis'}
+                title="Dividir painéis"
+              >
+                <SplitSquareHorizontal size={16} />
+              </button>
+            </div>
           </div>
-          <button
-            className={`split-control ${layout.split ? 'active' : ''}`}
-            onClick={toggleSplit}
-            aria-label={layout.split ? 'Fechar divisão' : 'Dividir painéis'}
-            title="Dividir painéis"
-          >
-            <SplitSquareHorizontal size={16} />
-          </button>
-        </div>
+        )}
 
         {error && data && <ErrorBox message={error} />}
 
@@ -729,9 +772,10 @@ export function App() {
               <section
                 className={`app-window ${isPrimary ? 'focused' : ''}`}
                 key={tab.key}
-                role="tabpanel"
+                role={showTabStrip ? 'tabpanel' : undefined}
                 id={`panel-${tab.key}`}
-                aria-labelledby={`tab-${tab.key}`}
+                aria-labelledby={showTabStrip ? `tab-${tab.key}` : undefined}
+                aria-label={showTabStrip ? undefined : tab.title}
                 hidden={!isPrimary && !isSecondary}
                 style={paneStyle}
               >
@@ -762,7 +806,7 @@ export function App() {
                     </button>
                   </header>
                 )}
-                <div className="window-content">{surface(tab)}</div>
+                <div className="window-content">{surface(tab, isPrimary || isSecondary)}</div>
               </section>
             );
           })}

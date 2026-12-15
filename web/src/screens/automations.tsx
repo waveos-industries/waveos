@@ -180,7 +180,7 @@ export function Automations({ data }: { data: Snapshot }) {
       )}
 
       <p className="page-note">
-        As automações funcionam enquanto a interface Rust estiver em execução.
+        As automações funcionam enquanto o daemon do WaveOS estiver em execução.
       </p>
 
       {editing && (

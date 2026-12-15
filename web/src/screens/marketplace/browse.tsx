@@ -88,7 +88,7 @@ export function MarketplaceBrowse({
           <Search size={15} />
           <input
             aria-label="Buscar extensões no marketplace"
-            placeholder="Buscar extensões, skills ou servidores MCP…"
+            placeholder="Buscar extensões, skills ou MCP…"
             value={query}
             onChange={event => onQueryChange(event.target.value)}
           />

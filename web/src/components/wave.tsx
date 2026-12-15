@@ -40,19 +40,21 @@ export function taskWave(
   return buildWave(points, from, Math.max(to, from + 60_000), buckets);
 }
 
-export function useNow(interval = 5000) {
+export function useNow(interval = 5000, enabled = true) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (!enabled) return;
     const timer = setInterval(() => setNow(Date.now()), interval);
     return () => clearInterval(timer);
-  }, [interval]);
+  }, [interval, enabled]);
   return now;
 }
 
-export function useActivity(since: string): Activity {
+export function useActivity(since: string, enabled = true): Activity {
   const { data } = useResource<{ tasks: Activity }>(
     `activity?since=${encodeURIComponent(since)}`,
-    5000
+    5000,
+    enabled
   );
   return data?.tasks ?? {};
 }
