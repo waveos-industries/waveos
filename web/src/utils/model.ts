@@ -75,6 +75,15 @@ export function filtered(tasks: Task[], search: string) {
     `${task.title} ${task.id} ${task.prompt}`.toLocaleLowerCase().includes(term)
   );
 }
+export function approvalNotice(startError: string | null | undefined): {
+  message: string;
+  tone: 'success' | 'attention';
+} {
+  return startError
+    ? { message: `Aprovado, mas a execução não iniciou: ${startError}`, tone: 'attention' }
+    : { message: 'Aprovado. Retomando a execução.', tone: 'success' };
+}
+
 export function command(value: string): string[] {
   let result: unknown;
   try {

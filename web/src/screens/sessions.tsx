@@ -71,6 +71,7 @@ import {
 import { formatReviewComments, type ReviewComment } from '../utils/format';
 import {
   activeStates,
+  approvalNotice,
   columns,
   filtered,
   formatShellArgv,
@@ -1658,13 +1659,18 @@ export function SessionDetail({
             label="Aprovar continuidade"
             icon={ShieldCheck}
             submit={async form => {
-              await api(`tasks/${id}/approve`, 'POST', {
-                permission: task.permission_pending,
-                extra_micros: Math.round(Number(form.get('budget')) * 1_000_000),
-                extra_tokens: Number(form.get('tokens')),
-              });
+              const result = await api<{ start_error: string | null }>(
+                `tasks/${id}/approve`,
+                'POST',
+                {
+                  permission: task.permission_pending,
+                  extra_micros: Math.round(Number(form.get('budget')) * 1_000_000),
+                  extra_tokens: Number(form.get('tokens')),
+                }
+              );
               setApprove(false);
-              toast('Aprovação registrada', 'success');
+              const notice = approvalNotice(result.start_error);
+              toast(notice.message, notice.tone);
             }}
           >
             <div className="form-grid">
@@ -1682,9 +1688,7 @@ export function SessionDetail({
                 <p>A autorização vale uma vez, para esta ação neste workspace.</p>
               </div>
             )}
-            <p className="muted">
-              A aprovação libera a tarefa. Clique em Executar quando estiver pronto.
-            </p>
+            <p className="muted">Ao aprovar, a execução é retomada automaticamente.</p>
           </AsyncForm>
         </Dialog>
       )}
