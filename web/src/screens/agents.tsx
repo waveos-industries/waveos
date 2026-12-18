@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ArrowUpRight, Cpu, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ArrowUpRight, Cpu, Plus, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { api, useResource } from '../api/api';
 import {
   AsyncForm,
@@ -11,6 +11,7 @@ import {
   toast,
   LineItem,
 } from '../components/components';
+import { readInstructionsFile } from '../components/agent-picker';
 import { Avatar } from '../components/avatar';
 import { Wave, buildWave, useActivity, useNow, type Activity } from '../components/wave';
 import {
@@ -208,6 +209,23 @@ export function AgentForm({
   const [discovering, setDiscovering] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const predefined = agent.id === 'fast' || agent.id === 'deep';
+  const nameRef = useRef<HTMLInputElement>(null);
+  const instructionsRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function attach(file: File | undefined) {
+    if (!file) return;
+    try {
+      const result = await readInstructionsFile(file);
+      if (instructionsRef.current) instructionsRef.current.value = result.text;
+      const nameInput = nameRef.current;
+      if (nameInput && !agent.name && !nameInput.value.trim() && result.suggestedName) {
+        nameInput.value = result.suggestedName;
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error');
+    }
+  }
 
   return (
     <>
@@ -274,6 +292,7 @@ export function AgentForm({
               <Field label="Nome">
                 <input
                   name="name"
+                  ref={nameRef}
                   autoFocus
                   required
                   defaultValue={agent.name}
@@ -446,7 +465,27 @@ export function AgentForm({
                 label="Instruções"
                 hint="Orientam o comportamento do agente. Não são uma barreira de segurança."
               >
-                <textarea name="instructions" rows={4} defaultValue={agent.instructions ?? ''} />
+                <textarea
+                  name="instructions"
+                  ref={instructionsRef}
+                  rows={4}
+                  defaultValue={agent.instructions ?? ''}
+                />
+                <input
+                  ref={fileRef}
+                  type="file"
+                  hidden
+                  accept=".md,.markdown,text/markdown"
+                  onChange={event => {
+                    const input = event.currentTarget;
+                    void attach(input.files?.[0]).then(() => {
+                      input.value = '';
+                    });
+                  }}
+                />
+                <Button icon={Upload} onClick={() => fileRef.current?.click()}>
+                  Anexar .md
+                </Button>
               </Field>
               <Field
                 label="Skills"
