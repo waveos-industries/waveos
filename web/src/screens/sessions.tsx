@@ -842,7 +842,13 @@ export function SessionDetail({
     reviewCommentSeq.current += 1;
     setReviewComments(previous => [
       ...previous,
-      { id: `rc-${reviewCommentSeq.current}`, path: target.path, line: target.line, text },
+      {
+        id: `rc-${reviewCommentSeq.current}`,
+        path: target.path,
+        line: target.line,
+        side: target.side,
+        text,
+      },
     ]);
   }
 

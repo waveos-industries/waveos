@@ -15,17 +15,18 @@ describe('format helpers', () => {
     expect(compactTokens(1_200_000)).toBe('1.2M');
   });
 
-  test('formats review comments prefixed with file path and optional line', () => {
+  test('formats review comments prefixed with file path, optional line, and old side', () => {
     const out = formatReviewComments(
       [
-        { id: '1', path: 'web/src/app.tsx', line: 42, text: 'Ajustar foco' },
-        { id: '2', path: 'web/src/styles.css', text: 'Simplificar padding' },
+        { id: '1', path: 'web/src/app.tsx', line: 42, side: 'new', text: 'Ajustar foco' },
+        { id: '2', path: 'web/src/app.tsx', line: 42, side: 'old', text: 'Por que removeu?' },
+        { id: '3', path: 'web/src/styles.css', text: 'Simplificar padding' },
       ],
       'Revisar contraste',
-      { path: 'web/src/styles.css', line: 10 }
+      { path: 'web/src/styles.css', line: 10, side: 'new' }
     );
     expect(out).toBe(
-      'web/src/app.tsx:42: Ajustar foco\n\nweb/src/styles.css: Simplificar padding\n\nweb/src/styles.css:10: Revisar contraste'
+      'web/src/app.tsx:42: Ajustar foco\n\nweb/src/app.tsx:42 (antiga): Por que removeu?\n\nweb/src/styles.css: Simplificar padding\n\nweb/src/styles.css:10: Revisar contraste'
     );
   });
 });

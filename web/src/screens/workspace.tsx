@@ -38,7 +38,7 @@ import {
 import { highlightLine } from '../utils/highlight';
 import { Shell } from '../components/shell';
 import { activeStates } from '../utils/model';
-import type { ReviewComment } from '../utils/format';
+import type { DiffLineSide, ReviewComment } from '../utils/format';
 import type { Snapshot, Task } from '../types';
 
 interface TreeNode {
@@ -694,6 +694,7 @@ function collapseContextLines(lines: ParsedDiffLine[]): DiffDisplayBlock[] {
 export interface DiffReviewTarget {
   path: string;
   line?: number | null;
+  side?: DiffLineSide;
 }
 
 export function Diff({
@@ -730,10 +731,16 @@ export function Diff({
   );
   const [expandedContext, setExpandedContext] = useState<Record<string, boolean>>({});
   const [commentDraft, setCommentDraft] = useState('');
+  const fileCardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const diffText = data?.diff;
   const files = useMemo(() => (diffText ? parseDiffFiles(diffText) : []), [diffText]);
   const totalAdditions = files.reduce((sum, file) => sum + file.additions, 0);
   const totalDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
+
+  useEffect(() => {
+    if (mode !== 'full' || !activeFile) return;
+    fileCardRefs.current.get(activeFile)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [mode, activeFile, files.length]);
 
   const groupedFolders = useMemo(() => {
     const map = new Map<string, DiffFileSection[]>();
@@ -823,6 +830,13 @@ export function Diff({
               return (
                 <section
                   key={file.path}
+                  ref={node => {
+                    if (node) {
+                      fileCardRefs.current.set(file.path, node);
+                    } else {
+                      fileCardRefs.current.delete(file.path);
+                    }
+                  }}
                   className={`diff-file-card ${activeFile === file.path ? 'active' : ''} ${isViewed ? 'viewed' : ''}`}
                 >
                   <header className="diff-file-card-head">
@@ -932,7 +946,9 @@ export function Diff({
                         }
 
                         const { row, index } = block;
-                        const lineNo = row.newLine ?? row.oldLine;
+                        const lineSide: DiffLineSide = row.kind === 'removed' ? 'old' : 'new';
+                        const lineNo =
+                          lineSide === 'old' ? row.oldLine : (row.newLine ?? row.oldLine);
                         const canComment =
                           Boolean(onSelectTarget) &&
                           lineNo !== null &&
@@ -942,9 +958,14 @@ export function Diff({
                         const isLineTarget =
                           canComment &&
                           selectedTarget?.path === file.path &&
-                          selectedTarget.line === lineNo;
+                          selectedTarget.line === lineNo &&
+                          selectedTarget.side === lineSide;
                         const lineComments =
-                          lineNo !== null ? fileComments.filter(item => item.line === lineNo) : [];
+                          lineNo !== null
+                            ? fileComments.filter(
+                                item => item.line === lineNo && (item.side ?? 'new') === lineSide
+                              )
+                            : [];
 
                         return (
                           <div key={index}>
@@ -955,7 +976,9 @@ export function Diff({
                                   ? () => {
                                       setCommentDraft('');
                                       onSelectTarget?.(
-                                        isLineTarget ? null : { path: file.path, line: lineNo }
+                                        isLineTarget
+                                          ? null
+                                          : { path: file.path, line: lineNo, side: lineSide }
                                       );
                                     }
                                   : undefined
@@ -970,8 +993,8 @@ export function Diff({
                                 <textarea
                                   rows={2}
                                   autoFocus
-                                  aria-label={`Comentário em ${file.path}:${lineNo}`}
-                                  placeholder={`Comentário na linha ${lineNo} de ${file.path}…`}
+                                  aria-label={`Comentário em ${file.path}:${lineNo}${lineSide === 'old' ? ' (antiga)' : ''}`}
+                                  placeholder={`Comentário na linha ${lineNo}${lineSide === 'old' ? ' (antiga)' : ''} de ${file.path}…`}
                                   value={commentDraft}
                                   onChange={event => setCommentDraft(event.target.value)}
                                 />
@@ -980,7 +1003,11 @@ export function Diff({
                                     tone="primary"
                                     disabled={!commentDraft.trim()}
                                     onClick={() =>
-                                      submitInlineComment({ path: file.path, line: lineNo })
+                                      submitInlineComment({
+                                        path: file.path,
+                                        line: lineNo,
+                                        side: lineSide,
+                                      })
                                     }
                                   >
                                     Adicionar comentário
@@ -995,6 +1022,7 @@ export function Diff({
                               <div className="diff-comment-note" key={item.id}>
                                 <span className="mono">
                                   {item.path}:{item.line}
+                                  {item.side === 'old' ? ' (antiga)' : ''}
                                 </span>
                                 <p>{item.text}</p>
                                 {onRemoveComment && (

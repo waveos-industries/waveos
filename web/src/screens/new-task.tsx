@@ -29,7 +29,7 @@ export function NewTaskPage({
 }) {
   const initial = task ?? seed;
   const isEditing = Boolean(task);
-  const [advancedOpen, setAdvancedOpen] = useState(Boolean(task));
+  const [advancedOpen, setAdvancedOpen] = useState(Boolean(task ?? seed));
   const [destMenuOpen, setDestMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
