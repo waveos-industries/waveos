@@ -34,4 +34,9 @@ describe('agent form', () => {
     expect(render(saved)).toContain('Excluir agente');
     expect(render({ ...saved, id: 'agent-new', name: '' })).not.toContain('Excluir agente');
   });
+
+  test('offers a markdown attachment for custom agents only', () => {
+    expect(render(saved)).toContain('Anexar .md');
+    expect(render({ ...saved, id: 'deep' })).not.toContain('Anexar .md');
+  });
 });
