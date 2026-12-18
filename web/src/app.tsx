@@ -43,7 +43,7 @@ import {
 import { useMe } from './components/me';
 import { HomeList, type HomeFilter } from './screens/home-list';
 import { Sessions, SessionDetail } from './screens/sessions';
-import { TaskForm } from './components/task-form';
+import { NewTaskPage, type TaskCreateDestination } from './screens/new-task';
 import { Agents } from './screens/agents';
 import { Marketplace } from './screens/marketplace';
 import { Automations } from './screens/automations';
@@ -286,11 +286,18 @@ export function App() {
     peekTimer.current = setTimeout(() => setPeek(false), 220);
   }
 
+  function closeCreate() {
+    setCreating(false);
+    setEditing(null);
+    setSeed(null);
+  }
+
   function resetTransientNavigation() {
     clearTimeout(peekTimer.current);
     setPeek(false);
     setMenuOpen(false);
     setSessionRailOverride(null);
+    closeCreate();
   }
 
   function addTab(tab: Tab) {
@@ -309,6 +316,20 @@ export function App() {
     upsert(task);
     addTab({ key: `task:${task.id}`, view: 'sessions', task: task.id, title: task.title });
     setPalette(false);
+  }
+
+  function handleCreated(task: Task, destination?: TaskCreateDestination) {
+    if (destination === 'tasks') {
+      upsert(task);
+      navigate('tasks');
+      return;
+    }
+    if (destination === 'home') {
+      upsert(task);
+      navigate('home');
+      return;
+    }
+    open(task);
   }
 
   function switchSession(from: string, task: Task) {
@@ -846,16 +867,35 @@ export function App() {
         {error && data && <ErrorBox message={error} />}
 
         <div
-          className={`window-stage ${secondary ? 'split' : ''}`}
+          className={`window-stage ${secondary && !(creating || editing) ? 'split' : ''}`}
           id="window-content"
           ref={stageRef}
         >
+          {data && (creating || editing) && (
+            <section
+              className="app-window focused"
+              aria-label={editing ? 'Editar tarefa' : 'Nova tarefa'}
+            >
+              <div className="window-content">
+                <NewTaskPage
+                  key={editing?.id ?? seed?.id ?? 'new'}
+                  data={data}
+                  task={editing ?? undefined}
+                  seed={seed ?? undefined}
+                  onClose={closeCreate}
+                  onCreated={handleCreated}
+                />
+              </div>
+            </section>
+          )}
           {layout.tabs.map(tab => {
-            const isPrimary = tab.key === active.key;
-            const isSecondary = tab.key === secondary?.key;
-            const paneStyle = secondary
-              ? { flex: isPrimary ? `0 0 ${splitRatio}%` : '1 1 0%' }
-              : undefined;
+            const creatingPage = Boolean(data && (creating || editing));
+            const isPrimary = !creatingPage && tab.key === active.key;
+            const isSecondary = !creatingPage && tab.key === secondary?.key;
+            const paneStyle =
+              !creatingPage && secondary
+                ? { flex: isPrimary ? `0 0 ${splitRatio}%` : '1 1 0%' }
+                : undefined;
             return (
               <section
                 className={`app-window ${isPrimary ? 'focused' : ''}`}
@@ -867,7 +907,7 @@ export function App() {
                 hidden={!isPrimary && !isSecondary}
                 style={paneStyle}
               >
-                {secondary && (isPrimary || isSecondary) && (
+                {secondary && !(data && (creating || editing)) && (isPrimary || isSecondary) && (
                   <header className="window-head">
                     <div className="window-title">
                       <span className="window-dot" />
@@ -899,7 +939,7 @@ export function App() {
             );
           })}
 
-          {secondary && (
+          {secondary && !(data && (creating || editing)) && (
             <div
               className={`split-resizer ${draggingSplit ? 'dragging' : ''}`}
               role="separator"
@@ -1011,21 +1051,6 @@ export function App() {
             {!paletteActions.length && <p className="empty-table">Nenhum resultado encontrado.</p>}
           </div>
         </Dialog>
-      )}
-
-      {data && (creating || editing) && (
-        <TaskForm
-          key={editing?.id ?? 'new'}
-          data={data}
-          task={editing ?? undefined}
-          seed={seed ?? undefined}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-            setSeed(null);
-          }}
-          onCreated={open}
-        />
       )}
 
       {data && planning && <PlanDialog close={() => setPlanning(false)} />}
