@@ -41,7 +41,7 @@ import {
   WaveMark,
 } from './components/components';
 import { useMe } from './components/me';
-import { Dashboard } from './screens/dashboard';
+import { HomeList, type HomeFilter } from './screens/home-list';
 import { Sessions, SessionDetail } from './screens/sessions';
 import { TaskForm } from './components/task-form';
 import { Agents } from './screens/agents';
@@ -151,6 +151,7 @@ export function App() {
   const [seed, setSeed] = useState<Task | null>(null);
   const [editing, setEditing] = useState<Task | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [homeFilter, setHomeFilter] = useState<HomeFilter>('all');
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [railPreference, setRailPreference] = useState(
     () => localStorage.getItem('waveos.sidebar') !== 'collapsed'
@@ -528,12 +529,14 @@ export function App() {
     switch (tab.view) {
       case 'home':
         return (
-          <Dashboard
+          <HomeList
             data={data}
             open={open}
             navigate={navigate}
             create={() => setCreating(true)}
             plan={() => setPlanning(true)}
+            filter={homeFilter}
+            onFilterChange={setHomeFilter}
           />
         );
       case 'sessions':
@@ -643,7 +646,10 @@ export function App() {
           className={`attention-button ${needs ? 'has-attention' : ''}`}
           aria-label={`${needs} decisões pendentes`}
           title="Decisões pendentes"
-          onClick={() => navigate('home')}
+          onClick={() => {
+            setHomeFilter('needs');
+            navigate('home');
+          }}
         >
           <Bell size={17} />
           {needs > 0 && <span>{needs}</span>}
