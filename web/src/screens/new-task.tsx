@@ -8,11 +8,21 @@ import {
   Plus,
 } from 'lucide-react';
 import { api } from '../api/api';
+import { AgentPicker, type AgentSelection } from '../components/agent-picker';
 import { Button, ErrorBox, Field } from '../components/components';
 import { command } from '../utils/model';
 import type { Snapshot, Task } from '../types';
 
 export type TaskCreateDestination = 'session' | 'tasks' | 'home';
+
+function initialSelection(initial: Task | undefined, data: Snapshot): AgentSelection {
+  if (initial?.agent) {
+    const label = data.agents.find(agent => agent.id === initial.agent)?.name ?? initial.agent;
+    return { kind: 'agent', id: initial.agent, label };
+  }
+  if (initial?.tier) return { kind: 'tier', tier: initial.tier };
+  return { kind: 'auto' };
+}
 
 export function NewTaskPage({
   data,
@@ -20,17 +30,20 @@ export function NewTaskPage({
   seed,
   onClose,
   onCreated,
+  onManageAgents,
 }: {
   data: Snapshot;
   task?: Task;
   seed?: Task;
   onClose: () => void;
   onCreated: (task: Task, destination?: TaskCreateDestination) => void;
+  onManageAgents: () => void;
 }) {
   const initial = task ?? seed;
   const isEditing = Boolean(task);
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(task ?? seed));
   const [destMenuOpen, setDestMenuOpen] = useState(false);
+  const [selection, setSelection] = useState<AgentSelection>(() => initialSelection(initial, data));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -73,8 +86,8 @@ export function NewTaskPage({
         verify: command(String(form.get('verify') ?? '')),
         mode: String(form.get('mode') ?? data.config.workspace.default_mode),
         priority: String(form.get('priority') || 'medium'),
-        tier: form.get('tier') === 'auto' ? null : form.get('tier'),
-        agent: form.get('agent') || null,
+        tier: selection.kind === 'tier' ? selection.tier : null,
+        agent: selection.kind === 'agent' ? selection.id : null,
         context: String(form.get('context') ?? '')
           .split('\n')
           .map(s => s.trim())
@@ -102,6 +115,7 @@ export function NewTaskPage({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (event.target !== event.currentTarget) return;
     void submitForm(event.currentTarget);
   }
 
@@ -182,16 +196,12 @@ export function NewTaskPage({
 
             <div className="new-task-footer">
               <div className="new-task-footer-left">
-                <select
-                  name="tier"
-                  className="new-task-tier"
-                  aria-label="Roteamento"
-                  defaultValue={initial?.tier ?? 'auto'}
-                >
-                  <option value="auto">Automático</option>
-                  <option value="fast">Fast tier</option>
-                  <option value="deep">Deep tier</option>
-                </select>
+                <AgentPicker
+                  data={data}
+                  value={selection}
+                  onChange={setSelection}
+                  onManageAgents={onManageAgents}
+                />
                 <button
                   type="button"
                   className="icon-button new-task-attach"
@@ -335,16 +345,6 @@ export function NewTaskPage({
                   />
                 </Field>
               </div>
-              <Field label="Agente específico">
-                <select name="agent" defaultValue={initial?.agent ?? ''}>
-                  <option value="">Usar o modelo do tier</option>
-                  {data.agents.map(agent => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
               <Field
                 label="Arquivos de contexto"
                 hint="Um caminho relativo por linha. O conteúdo é enviado ao agente selecionado."

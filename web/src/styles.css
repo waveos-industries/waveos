@@ -6740,16 +6740,6 @@ tr:last-child td {
   gap: 8px;
 }
 
-.new-task-tier {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--line);
-  background: var(--rail);
-  color: var(--fg);
-  font-size: 12.5px;
-}
-
 .new-task-attach {
   width: 30px;
   height: 30px;

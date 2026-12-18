@@ -892,6 +892,7 @@ export function App() {
                   seed={seed ?? undefined}
                   onClose={closeCreate}
                   onCreated={handleCreated}
+                  onManageAgents={() => navigate('agents')}
                 />
               </div>
             </section>
