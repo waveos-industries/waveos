@@ -1,5 +1,13 @@
 import { useState } from 'react';
-import { ArrowRight, ArrowUpRight, Bot, FolderGit2, Plus, ShieldCheck } from 'lucide-react';
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Bot,
+  FolderGit2,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { useResource } from '../api/api';
 import { Button, PageHead, StateBadge } from '../components/components';
 import { activeStates, eventTime, shortId, usd } from '../utils/model';
@@ -31,11 +39,13 @@ export function Dashboard({
   open,
   navigate,
   create,
+  plan,
 }: {
   data: Snapshot;
   open: (task: Task) => void;
   navigate: (view: View) => void;
   create: () => void;
+  plan?: () => void;
 }) {
   const [range, setRange] = useState<'today' | 'week'>('today');
   const [today] = useState(startOfDay);
@@ -84,6 +94,11 @@ export function Dashboard({
             Semana
           </button>
         </div>
+        {plan && (
+          <Button icon={Sparkles} onClick={plan}>
+            Planejar
+          </Button>
+        )}
         <Button icon={Plus} tone="primary" onClick={create}>
           Nova tarefa
         </Button>

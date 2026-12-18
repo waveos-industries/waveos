@@ -31,6 +31,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Square,
   Terminal as TerminalIcon,
   Trash2,
@@ -125,11 +126,13 @@ export function Sessions({
   data,
   open,
   create,
+  plan,
   list = false,
 }: {
   data: Snapshot;
   open: (task: Task) => void;
   create: () => void;
+  plan?: () => void;
   list?: boolean;
 }) {
   const [search, setSearch] = useState('');
@@ -247,6 +250,11 @@ export function Sessions({
           />
           Arquivadas
         </label>
+        {plan && (
+          <Button icon={Sparkles} onClick={plan}>
+            Planejar
+          </Button>
+        )}
         <Button icon={Plus} tone="primary" onClick={create}>
           Nova tarefa
         </Button>

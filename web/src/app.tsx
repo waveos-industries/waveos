@@ -40,7 +40,7 @@ import {
   toast,
   WaveMark,
 } from './components/components';
-import { PersonCrest, useMe } from './components/me';
+import { useMe } from './components/me';
 import { Dashboard } from './screens/dashboard';
 import { Sessions, SessionDetail } from './screens/sessions';
 import { TaskForm } from './components/task-form';
@@ -65,7 +65,7 @@ import {
   shouldShowTabStrip,
   type LayoutState,
 } from './utils/layout';
-import { filtered } from './utils/model';
+import { filtered, shortId, stateNames } from './utils/model';
 import type { Tab, Task, View } from './types';
 
 const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] = [
@@ -82,10 +82,9 @@ const views: { id: View; title: string; icon: LucideIcon; shortcut?: string }[] 
   { id: 'settings', title: 'Configurações', icon: Settings2 },
 ];
 
-const navGroups: { label: string; views: View[] }[] = [
+const navGroups: { label: string; views: View[]; secondary?: boolean }[] = [
   { label: 'Trabalho', views: ['home', 'sessions', 'tasks', 'automations'] },
-  { label: 'Agentes', views: ['agents', 'marketplace'] },
-  { label: 'Projeto', views: ['worktrees', 'files', 'terminal', 'budget'] },
+  { label: 'Agentes', views: ['agents', 'marketplace'], secondary: true },
 ];
 
 function loadLayout(): LayoutState {
@@ -118,9 +117,20 @@ function loadSplitRatio(): number {
   return Number.isFinite(raw) && raw >= 25 && raw <= 75 ? raw : 50;
 }
 
+type PaletteFilter = 'all' | 'sessions' | 'tasks' | 'actions' | 'settings';
+
+const paletteFilters: { id: PaletteFilter; label: string }[] = [
+  { id: 'all', label: 'Tudo' },
+  { id: 'sessions', label: 'Sessões' },
+  { id: 'tasks', label: 'Tarefas' },
+  { id: 'actions', label: 'Ações' },
+  { id: 'settings', label: 'Configurações' },
+];
+
 interface PaletteAction {
   key: string;
-  group: 'app' | 'task';
+  group: 'recent' | 'app' | 'task';
+  pills: PaletteFilter[];
   label: string;
   meta?: string;
   shortcut?: string;
@@ -134,6 +144,7 @@ export function App() {
   const [splitRatio, setSplitRatio] = useState(loadSplitRatio);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [paletteFilter, setPaletteFilter] = useState<PaletteFilter>('all');
   const [search, setSearch] = useState('');
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [creating, setCreating] = useState(false);
@@ -156,7 +167,6 @@ export function App() {
   );
   const { me } = useMe();
   const accent = me.accent;
-  const [settingsVisit, setSettingsVisit] = useState(0);
   const [fileRequests, setFileRequests] = useState<Record<string, FileOpenRequest>>({});
   const fileRequestSeq = useRef(0);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -228,6 +238,7 @@ export function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setSearch('');
+        setPaletteFilter('all');
         setPaletteIndex(0);
         setPalette(open => !open);
       }
@@ -359,12 +370,34 @@ export function App() {
       ['Slicing', 'Routing', 'InProgress', 'Verifying'].includes(task.state)
     ).length ?? 0;
 
-  const paletteActions: PaletteAction[] = [
+  const recentTasks = data
+    ? layout.tabs
+        .filter(tab => tab.task && tab.view === 'sessions')
+        .reverse()
+        .map(tab => data.tasks.find(task => task.id === tab.task))
+        .filter((task): task is Task => Boolean(task))
+    : [];
+  const recentIds = new Set(recentTasks.map(task => task.id));
+
+  const allPaletteActions: PaletteAction[] = [
+    ...filtered(recentTasks, search).map(task => ({
+      key: `recent:${task.id}`,
+      group: 'recent' as const,
+      pills: ['all', 'sessions', 'tasks'] as PaletteFilter[],
+      label: task.title,
+      meta: `${shortId(task.id)} · ${stateNames[task.state]}`,
+      icon: MessageSquare,
+      run: () => open(task),
+    })),
     ...views
       .filter(view => view.title.toLowerCase().includes(search.toLowerCase()))
       .map(view => ({
         key: `view:${view.id}`,
         group: 'app' as const,
+        pills:
+          view.id === 'settings'
+            ? (['all', 'settings'] as PaletteFilter[])
+            : (['all', 'actions'] as PaletteFilter[]),
         label: view.title,
         shortcut: '↵',
         icon: view.icon,
@@ -375,6 +408,7 @@ export function App() {
       .map(label => ({
         key: 'action:new-task',
         group: 'app' as const,
+        pills: ['all', 'actions', 'tasks'] as PaletteFilter[],
         label,
         shortcut: '⇧ ⌘ N',
         icon: Plus,
@@ -383,19 +417,38 @@ export function App() {
           setPalette(false);
         },
       })),
+    ...['Planejar']
+      .filter(label => label.toLowerCase().includes(search.toLowerCase()))
+      .map(label => ({
+        key: 'action:plan',
+        group: 'app' as const,
+        pills: ['all', 'actions'] as PaletteFilter[],
+        label,
+        icon: Sparkles,
+        run: () => {
+          setPlanning(true);
+          setPalette(false);
+        },
+      })),
     ...(data
       ? filtered(data.tasks, search)
+          .filter(task => !recentIds.has(task.id))
           .slice(0, 12)
           .map(task => ({
             key: `task:${task.id}`,
             group: 'task' as const,
+            pills: ['all', 'sessions', 'tasks'] as PaletteFilter[],
             label: task.title,
-            meta: task.id,
+            meta: `${shortId(task.id)} · ${stateNames[task.state]}`,
             icon: MessageSquare,
             run: () => open(task),
           }))
       : []),
   ];
+
+  const paletteActions = allPaletteActions.filter(
+    item => paletteFilter === 'all' || item.pills.includes(paletteFilter)
+  );
 
   const safePaletteIndex = paletteActions.length
     ? Math.min(paletteIndex, paletteActions.length - 1)
@@ -404,19 +457,20 @@ export function App() {
   function navButton(id: View) {
     const view = views.find(item => item.id === id);
     if (!view) return null;
+    const label = view.id === 'home' ? 'Início' : view.title;
     return (
       <button
         className={`dock-item ${active.view === view.id ? 'active' : ''}`}
         key={view.id}
-        aria-label={view.title}
+        aria-label={label}
         aria-current={active.view === view.id ? 'page' : undefined}
         onClick={() => navigate(view.id)}
       >
         <view.icon size={17} strokeWidth={1.6} />
-        <span className="dock-label">{view.title}</span>
+        <span className="dock-label">{label}</span>
         {showDockTip && (
           <span className="dock-tip" aria-hidden="true">
-            {view.title}
+            {label}
           </span>
         )}
         {view.id === 'sessions' && needs > 0 && (
@@ -428,6 +482,7 @@ export function App() {
 
   function openPalette() {
     setSearch('');
+    setPaletteFilter('all');
     setPaletteIndex(0);
     setPalette(true);
     setMenuOpen(false);
@@ -473,12 +528,26 @@ export function App() {
     switch (tab.view) {
       case 'home':
         return (
-          <Dashboard data={data} open={open} navigate={navigate} create={() => setCreating(true)} />
+          <Dashboard
+            data={data}
+            open={open}
+            navigate={navigate}
+            create={() => setCreating(true)}
+            plan={() => setPlanning(true)}
+          />
         );
       case 'sessions':
         return <Sessions data={data} open={open} create={() => setCreating(true)} />;
       case 'tasks':
-        return <Sessions data={data} open={open} create={() => setCreating(true)} list />;
+        return (
+          <Sessions
+            data={data}
+            open={open}
+            create={() => setCreating(true)}
+            plan={() => setPlanning(true)}
+            list
+          />
+        );
       case 'agents':
         return <Agents data={data} openSettings={() => navigate('settings')} />;
       case 'marketplace':
@@ -501,7 +570,7 @@ export function App() {
       case 'budget':
         return <Budget data={data} open={open} />;
       case 'settings':
-        return <Settings key={settingsVisit} data={data} />;
+        return <Settings data={data} />;
     }
   }
 
@@ -559,9 +628,6 @@ export function App() {
             ))}
           </select>
         )}
-        <nav className="app-menus" aria-label="Menus do aplicativo">
-          <button onClick={() => setPlanning(true)}>Planejar</button>
-        </nav>
         <span className="spacer" />
         <span className={`live-state ${connected ? 'online' : ''}`}>
           <i />
@@ -577,7 +643,7 @@ export function App() {
           className={`attention-button ${needs ? 'has-attention' : ''}`}
           aria-label={`${needs} decisões pendentes`}
           title="Decisões pendentes"
-          onClick={() => navigate('sessions')}
+          onClick={() => navigate('home')}
         >
           <Bell size={17} />
           {needs > 0 && <span>{needs}</span>}
@@ -590,27 +656,6 @@ export function App() {
           onClick={() => setTheme(previous => (previous === 'dark' ? 'light' : 'dark'))}
         >
           {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
-        <button
-          type="button"
-          className="command-button"
-          onClick={openPalette}
-          aria-label="Buscar comandos e tarefas"
-        >
-          <Search size={15} />
-          <kbd>⌘ K</kbd>
-        </button>
-        <button
-          type="button"
-          className="icon-button person-crest-button"
-          aria-label={`Abrir Você · ${me.name}`}
-          title={me.name}
-          onClick={() => {
-            setSettingsVisit(previous => previous + 1);
-            navigate('settings');
-          }}
-        >
-          <PersonCrest me={me} size={26} />
         </button>
       </header>
       {menuOpen && (
@@ -655,9 +700,46 @@ export function App() {
             {railExpanded ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
           </button>
         </div>
+        <div className="dock-actions">
+          <button
+            type="button"
+            className="dock-item dock-search"
+            aria-label="Buscar comandos e tarefas"
+            onClick={openPalette}
+          >
+            <Search size={16} strokeWidth={1.6} />
+            <span className="dock-label">Buscar ou comando…</span>
+            <kbd className="dock-label">⌘K</kbd>
+            {showDockTip && (
+              <span className="dock-tip" aria-hidden="true">
+                Buscar ou comando… (⌘K)
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="dock-item dock-create"
+            aria-label="Criar tarefa"
+            onClick={() => {
+              resetTransientNavigation();
+              setCreating(true);
+            }}
+          >
+            <Plus size={16} strokeWidth={1.8} />
+            <span className="dock-label">Criar</span>
+            {showDockTip && (
+              <span className="dock-tip" aria-hidden="true">
+                Criar (⇧⌘N)
+              </span>
+            )}
+          </button>
+        </div>
         <nav className="dock-primary" aria-label="Navegação principal">
           {navGroups.map(group => (
-            <div className="dock-group" key={group.label}>
+            <div
+              className={`dock-group ${group.secondary ? 'dock-group-secondary' : ''}`}
+              key={group.label}
+            >
               <p className="dock-caption dock-label">{group.label}</p>
               {group.views.map(navButton)}
             </div>
@@ -875,18 +957,36 @@ export function App() {
               }}
             />
           </div>
+          <div className="palette-pills" role="group" aria-label="Filtrar resultados">
+            {paletteFilters.map(filter => (
+              <button
+                key={filter.id}
+                type="button"
+                className={`palette-pill ${paletteFilter === filter.id ? 'active' : ''}`}
+                aria-pressed={paletteFilter === filter.id}
+                onClick={() => {
+                  setPaletteFilter(filter.id);
+                  setPaletteIndex(0);
+                }}
+              >
+                {filter.label}
+              </button>
+            ))}
+          </div>
           <div className="palette-results" role="listbox" aria-label="Resultados da busca">
-            {paletteActions.some(item => item.group === 'app') && (
-              <p className="eyebrow">Aplicativos</p>
-            )}
             {paletteActions.map((item, index) => {
-              const showTasksHeader =
-                item.group === 'task' &&
-                (index === 0 || paletteActions[index - 1]?.group !== 'task');
+              const showGroupHeader =
+                index === 0 || paletteActions[index - 1]?.group !== item.group;
+              const groupLabel =
+                item.group === 'recent'
+                  ? 'Recentes'
+                  : item.group === 'app'
+                    ? 'Aplicativos'
+                    : 'Tarefas';
               const Icon = item.icon;
               return (
                 <div key={item.key}>
-                  {showTasksHeader && <p className="eyebrow">Tarefas</p>}
+                  {showGroupHeader && <p className="eyebrow">{groupLabel}</p>}
                   <button
                     role="option"
                     aria-selected={index === safePaletteIndex}
