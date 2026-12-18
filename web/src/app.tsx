@@ -47,7 +47,7 @@ import { NewTaskPage, type TaskCreateDestination } from './screens/new-task';
 import { Agents } from './screens/agents';
 import { Marketplace } from './screens/marketplace';
 import { Automations } from './screens/automations';
-import { Budget, Settings, PlanDialog } from './screens/settings';
+import { Settings, PlanDialog } from './screens/settings';
 import {
   Files,
   Terminal,
@@ -592,9 +592,17 @@ export function App() {
       case 'terminal':
         return <Terminal data={data} />;
       case 'budget':
-        return <Budget data={data} open={open} />;
+        return (
+          <Settings
+            key="budget"
+            data={data}
+            initialSection="budget"
+            open={open}
+            navigate={navigate}
+          />
+        );
       case 'settings':
-        return <Settings data={data} />;
+        return <Settings key="settings" data={data} open={open} navigate={navigate} />;
     }
   }
 

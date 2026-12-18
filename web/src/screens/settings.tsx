@@ -1,13 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
+  Bot,
   Check,
   CircleDollarSign,
   Download,
   FileJson,
+  FolderGit2,
   Plug,
   Plus,
   RefreshCw,
   Save,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -30,37 +34,139 @@ import { shortId, spendSeries, usd, type DaySpend } from '../utils/model';
 import { useNow } from '../components/wave';
 import { PersonCrest, useMe } from '../components/me';
 import { MeFields } from './boarding';
-import type { Accent, Snapshot, Task } from '../types';
+import type { Accent, Snapshot, Task, View } from '../types';
 
-export function Settings({ data }: { data: Snapshot }) {
-  const [section, setSection] = useState<'me' | 'general' | 'profiles' | 'mcp' | 'marketplace'>(
-    'me'
-  );
+export type SettingsSection =
+  | 'me'
+  | 'budget'
+  | 'profiles'
+  | 'agents'
+  | 'mcp'
+  | 'marketplace'
+  | 'general';
+
+export function Settings({
+  data,
+  initialSection = 'me',
+  open,
+  navigate,
+}: {
+  data: Snapshot;
+  initialSection?: SettingsSection;
+  open?: (task: Task) => void;
+  navigate?: (view: View) => void;
+}) {
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [query, setQuery] = useState('');
   const [saved, setSaved] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === 'f' &&
+        shellRef.current?.offsetParent
+      ) {
+        const pane = shellRef.current.closest('.app-window');
+        if (pane && !pane.classList.contains('focused')) return;
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const navGroups = [
     {
-      label: 'Geral',
+      label: 'Pessoal',
       items: [
-        { id: 'me' as const, title: 'Você', icon: UserRound },
-        { id: 'general' as const, title: 'Políticas e orçamento', icon: SlidersHorizontal },
-        { id: 'profiles' as const, title: 'Perfis', icon: Users },
+        {
+          id: 'me' as const,
+          title: 'Você',
+          icon: UserRound,
+          keywords: 'perfil nome email accent cor conta',
+        },
+        {
+          id: 'budget' as const,
+          title: 'Uso e orçamento',
+          icon: CircleDollarSign,
+          keywords: 'gasto custo tokens consumo grafico exportar',
+        },
+        {
+          id: 'profiles' as const,
+          title: 'Perfis',
+          icon: Users,
+          keywords: 'perfis alternar criar renomear',
+        },
       ],
     },
     {
-      label: 'Extensões e MCP',
+      label: 'Agentes e ambiente',
       items: [
-        { id: 'mcp' as const, title: 'Servidores MCP', icon: Plug },
-        { id: 'marketplace' as const, title: 'Fontes do Marketplace', icon: Store },
+        {
+          id: 'agents' as const,
+          title: 'Agentes',
+          icon: Bot,
+          keywords: 'modelos tier fast deep acp openai runtime',
+        },
+        {
+          id: 'mcp' as const,
+          title: 'Servidores MCP',
+          icon: Plug,
+          keywords: 'mcp extensoes ferramentas servidores',
+        },
+        {
+          id: 'marketplace' as const,
+          title: 'Fontes do Marketplace',
+          icon: Store,
+          keywords: 'marketplace catalogo fontes plugins',
+        },
+      ],
+    },
+    {
+      label: `Projeto: ${data.project.name}`,
+      items: [
+        {
+          id: 'general' as const,
+          title: 'Políticas e workspace',
+          icon: FolderGit2,
+          keywords: 'politicas orcamento estrito teto tokens timeout tentativas worktree branch',
+        },
       ],
     },
   ];
 
+  const term = query.trim().toLocaleLowerCase();
+  const visibleGroups = navGroups
+    .map(group => ({
+      ...group,
+      items: group.items.filter(
+        item =>
+          !term ||
+          `${group.label} ${item.title} ${item.keywords}`.toLocaleLowerCase().includes(term)
+      ),
+    }))
+    .filter(group => group.items.length > 0);
+
   return (
-    <div className="settings-shell">
+    <div className="settings-shell" ref={shellRef}>
       <aside className="settings-nav" aria-label="Seções de configurações">
-        {navGroups.map(group => (
+        <label className="search-box settings-search">
+          <Search size={14} />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            aria-label="Buscar configurações"
+            placeholder="Buscar… (⌘F)"
+          />
+        </label>
+        {visibleGroups.map(group => (
           <div className="settings-nav-group" key={group.label}>
             <p className="eyebrow">{group.label}</p>
             {group.items.map(item => (
@@ -80,20 +186,25 @@ export function Settings({ data }: { data: Snapshot }) {
             ))}
           </div>
         ))}
+        {!visibleGroups.length && <p className="empty-table">Nenhuma seção encontrada.</p>}
       </aside>
 
       <div className="settings-pane">
         <div className="settings-page">
-          <PageHead
-            title="Configurações"
-            eyebrow={
-              navGroups
-                .flatMap<{ id: string; title: string }>(group => group.items)
-                .find(item => item.id === section)?.title
-            }
-          />
+          {section !== 'budget' && (
+            <PageHead
+              title="Configurações"
+              eyebrow={
+                navGroups
+                  .flatMap<{ id: string; title: string }>(group => group.items)
+                  .find(item => item.id === section)?.title
+              }
+            />
+          )}
           <ErrorBox message={sectionError} />
           {section === 'me' && <MeSection />}
+          {section === 'budget' && <Budget data={data} open={open ?? (() => {})} />}
+          {section === 'agents' && <AgentsSummarySection data={data} navigate={navigate} />}
           {section === 'general' && (
             <>
               {saved && (
@@ -892,6 +1003,59 @@ export function PlanDialog({ close }: { close: () => void }) {
         )}
       </AsyncForm>
     </Dialog>
+  );
+}
+
+function AgentsSummarySection({
+  data,
+  navigate,
+}: {
+  data: Snapshot;
+  navigate?: (view: View) => void;
+}) {
+  const tiers = [
+    { label: 'Fast tier', model: data.config.models.fast },
+    { label: 'Deep tier', model: data.config.models.deep },
+  ];
+
+  return (
+    <section className="settings-section">
+      <h2>
+        <Bot size={17} />
+        Agentes e modelos padrão
+      </h2>
+      <p className="muted">Resumo dos tiers padrão e dos agentes configurados neste projeto.</p>
+      <div className="instance-list">
+        {tiers.map(({ label, model }) => (
+          <div className="instance-row" key={label}>
+            <div className="grow">
+              <strong>{label}</strong>
+              <p className="instance-meta mono">
+                {model.transport.toUpperCase()} ·{' '}
+                {model.name || model.runtime || model.command.join(' ') || 'Não configurado'}
+              </p>
+            </div>
+          </div>
+        ))}
+        {data.agents.map(agent => (
+          <div className="instance-row" key={agent.id}>
+            <div className="grow">
+              <strong>{agent.name}</strong>
+              <p className="instance-meta">
+                {agent.description || `${agent.tier} tier · ${agent.model.transport.toUpperCase()}`}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+      {navigate && (
+        <div>
+          <Button icon={ArrowRight} onClick={() => navigate('agents')}>
+            Gerenciar agentes
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 
