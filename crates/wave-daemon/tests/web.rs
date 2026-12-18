@@ -1673,3 +1673,146 @@ async fn me_reports_disk_failures_in_portuguese() {
         "{data}"
     );
 }
+
+async fn needs_you_task(
+    app: &axum::Router,
+    root: &std::path::Path,
+    permission: Option<&str>,
+) -> wave_core::store::Store {
+    let (status, _) = send_json(
+        app,
+        "POST",
+        "/api/tasks",
+        serde_json::json!({"title":"Aprovar","verify":["true"],"mode":"branch"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let store = wave_core::store::Store::open(root).await.unwrap();
+    let id = store.list().await.unwrap()[0].id.clone();
+    let mut task = store.get(&id).await.unwrap();
+    task.permission_pending = permission.map(str::to_owned);
+    store.save(&task).await.unwrap();
+    store
+        .transition(
+            &id,
+            wave_core::domain::State::NeedsYou,
+            Some("Permissão".into()),
+        )
+        .await
+        .unwrap();
+    store
+}
+
+async fn started_running(store: &wave_core::store::Store, id: &str) -> bool {
+    for _ in 0..50 {
+        let events = store.events(id).await.unwrap();
+        let failed = events.iter().any(|e| e["kind"] == "execution_error");
+        let moved = store.get(id).await.unwrap().state != wave_core::domain::State::Planned;
+        if failed || moved {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn approving_a_pending_permission_resumes_the_task_without_a_manual_run() {
+    let (root, app) = app().await;
+    let store = needs_you_task(&app, root.path(), Some("hash-1")).await;
+    let id = store.list().await.unwrap()[0].id.clone();
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/tasks/{id}/approve"),
+        serde_json::json!({"permission":"hash-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert!(body["start_error"].is_null(), "{body}");
+    assert!(started_running(&store, &id).await, "a execução não iniciou");
+    let task = store.get(&id).await.unwrap();
+    assert_eq!(task.permission_pending, None);
+    assert_eq!(task.approved_tools, vec!["hash-1".to_string()]);
+    let events = store.events(&id).await.unwrap();
+    assert!(events.iter().any(|e| e["kind"] == "approval"));
+}
+
+#[tokio::test]
+async fn approving_extra_budget_without_a_permission_also_resumes_the_task() {
+    let (root, app) = app().await;
+    let store = needs_you_task(&app, root.path(), None).await;
+    let id = store.list().await.unwrap()[0].id.clone();
+    let before = store.get(&id).await.unwrap().cost_ceiling_micros;
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/tasks/{id}/approve"),
+        serde_json::json!({"extra_micros":500_000,"extra_tokens":1000}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["start_error"].is_null(), "{body}");
+    assert!(started_running(&store, &id).await, "a execução não iniciou");
+    assert_eq!(
+        store.get(&id).await.unwrap().cost_ceiling_micros,
+        before + 500_000
+    );
+}
+
+#[tokio::test]
+async fn approving_the_wrong_permission_hash_neither_resumes_nor_clears_the_request() {
+    let (root, app) = app().await;
+    let store = needs_you_task(&app, root.path(), Some("hash-1")).await;
+    let id = store.list().await.unwrap()[0].id.clone();
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/tasks/{id}/approve"),
+        serde_json::json!({"permission":"outro-hash"}),
+    )
+    .await;
+    assert!(!status.is_success(), "{status} {body}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let task = store.get(&id).await.unwrap();
+    assert_eq!(task.state, wave_core::domain::State::NeedsYou);
+    assert_eq!(task.permission_pending.as_deref(), Some("hash-1"));
+    assert!(task.approved_tools.is_empty());
+    let events = store.events(&id).await.unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["kind"] == "approval" || e["kind"] == "execution_error")
+    );
+}
+
+#[tokio::test]
+async fn approving_a_task_that_is_not_waiting_for_you_does_not_start_it() {
+    let (root, app) = app().await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/tasks",
+        serde_json::json!({"title":"Planejada","verify":["true"],"mode":"branch"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let store = wave_core::store::Store::open(root.path()).await.unwrap();
+    let id = store.list().await.unwrap()[0].id.clone();
+    let (status, body) = send_json(
+        &app,
+        "POST",
+        &format!("/api/tasks/{id}/approve"),
+        serde_json::json!({}),
+    )
+    .await;
+    assert!(!status.is_success(), "{status} {body}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        store.get(&id).await.unwrap().state,
+        wave_core::domain::State::Planned
+    );
+    let events = store.events(&id).await.unwrap();
+    assert!(!events.iter().any(|e| e["kind"] == "execution_error"));
+}

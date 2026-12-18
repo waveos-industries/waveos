@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  approvalNotice,
   command,
   filtered,
   loopStatus,
@@ -158,5 +159,22 @@ describe('qa fixes', () => {
     expect(formatShellArgv(['sh', '-c', 'echo "hello world"'])).toBe(`sh -c 'echo "hello world"'`);
     expect(formatShellArgv(['grep', "don't", 'a.txt'])).toBe(`grep 'don'\\''t' a.txt`);
     expect(formatShellArgv([])).toBe('');
+  });
+});
+
+describe('approvalNotice', () => {
+  test('confirms the resumed run when it started', () => {
+    expect(approvalNotice(null)).toEqual({
+      message: 'Aprovado. Retomando a execução.',
+      tone: 'success',
+    });
+    expect(approvalNotice(undefined).tone).toBe('success');
+  });
+
+  test('surfaces why the run did not start without hiding the approval', () => {
+    const notice = approvalNotice('Limite de oito execuções simultâneas atingido');
+    expect(notice.tone).toBe('attention');
+    expect(notice.message).toContain('Aprovado, mas a execução não iniciou');
+    expect(notice.message).toContain('Limite de oito');
   });
 });
