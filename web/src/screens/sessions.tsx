@@ -62,7 +62,13 @@ import { Shell } from '../components/shell';
 import { StatusStrip } from '../components/status-strip';
 import { conversationEvents, conversationPrompts, followConversation } from '../utils/conversation';
 import { Runs } from './runs';
-import { Diff, WorkspaceFilesPanel, type FileOpenOptions } from './workspace';
+import {
+  Diff,
+  WorkspaceFilesPanel,
+  type DiffReviewTarget,
+  type FileOpenOptions,
+} from './workspace';
+import { formatReviewComments, type ReviewComment } from '../utils/format';
 import {
   activeStates,
   columns,
@@ -626,7 +632,15 @@ export function SessionDetail({
   );
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'conversation' | 'evidence' | 'context' | 'runs'>('conversation');
+  const [tab, setTab] = useState<'conversation' | 'changes' | 'evidence' | 'context' | 'runs'>(
+    'conversation'
+  );
+  const [changesOpen, setChangesOpen] = useState(false);
+  const [activeDiffFile, setActiveDiffFile] = useState<string | null>(null);
+  const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>({});
+  const [reviewComments, setReviewComments] = useState<ReviewComment[]>([]);
+  const [reviewTarget, setReviewTarget] = useState<DiffReviewTarget | null>(null);
+  const reviewCommentSeq = useRef(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<'details' | 'files' | 'diff' | 'verify'>(
     'details'
@@ -807,6 +821,63 @@ export function SessionDetail({
   const verifyCommand = formatShellArgv(task.verify);
   const terminalTask = task.workspace && task.mode === 'worktree' ? task.id : '';
   const terminalCwd = task.workspace ?? data.project.path;
+
+  function openAllChanges(path?: string) {
+    setChangesOpen(true);
+    if (path !== undefined) setActiveDiffFile(path);
+    setTab('changes');
+  }
+
+  function closeAllChanges() {
+    setChangesOpen(false);
+    setReviewTarget(null);
+    if (tab === 'changes') setTab('conversation');
+  }
+
+  function toggleViewed(path: string) {
+    setViewedFiles(previous => ({ ...previous, [path]: !previous[path] }));
+  }
+
+  function addReviewComment(target: DiffReviewTarget, text: string) {
+    reviewCommentSeq.current += 1;
+    setReviewComments(previous => [
+      ...previous,
+      { id: `rc-${reviewCommentSeq.current}`, path: target.path, line: target.line, text },
+    ]);
+  }
+
+  function removeReviewComment(commentId: string) {
+    setReviewComments(previous => previous.filter(item => item.id !== commentId));
+  }
+
+  async function sendReviewComments() {
+    const formatted = formatReviewComments(reviewComments, draft, reviewTarget);
+    if (!formatted || sending) return;
+    if (task.state === 'Canceled') {
+      followup({ ...task, prompt: formatted });
+      setReviewComments([]);
+      setDraft('');
+      setReviewTarget(null);
+      return;
+    }
+    setSent(value => value + 1);
+    setSending(true);
+    setActionError(null);
+    try {
+      await api(`tasks/${id}/message`, 'POST', { text: formatted, run: true, mode: 'steer' });
+      setReviewComments([]);
+      setDraft('');
+      setReviewTarget(null);
+      setTab('conversation');
+      toast('Comentários de revisão enviados', 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setSending(false);
+    }
+  }
 
   function openInspectorDiff() {
     setInspectorTab('diff');
@@ -1047,7 +1118,15 @@ export function SessionDetail({
         </div>
       ) : inspectorTab === 'diff' ? (
         <div className="inspector-pane">
-          <Diff task={task} enabled={visible} />
+          <Diff
+            task={task}
+            enabled={visible}
+            mode="summary"
+            activeFile={activeDiffFile}
+            viewed={viewedFiles}
+            comments={reviewComments}
+            onSelectFile={openAllChanges}
+          />
         </div>
       ) : (
         <div className="inspector-scroll">
@@ -1215,6 +1294,25 @@ export function SessionDetail({
               {label}
             </button>
           ))}
+          {changesOpen && (
+            <div className={`inner-tab-closable ${tab === 'changes' ? 'selected' : ''}`}>
+              <button type="button" onClick={() => setTab('changes')}>
+                <GitCompareArrows size={14} />
+                Todas as alterações
+                {reviewComments.length > 0 && (
+                  <span className="inner-tab-badge">{reviewComments.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="inner-tab-close"
+                aria-label="Fechar Todas as alterações"
+                onClick={closeAllChanges}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
         </div>
 
         <ErrorBox message={actionError || error} />
@@ -1347,6 +1445,24 @@ export function SessionDetail({
           </ConversationTimeline>
         )}
 
+        {tab === 'changes' && (
+          <div className="timeline session-changes-view">
+            <Diff
+              task={task}
+              enabled={visible}
+              mode="full"
+              activeFile={activeDiffFile}
+              viewed={viewedFiles}
+              onToggleViewed={toggleViewed}
+              comments={reviewComments}
+              selectedTarget={reviewTarget}
+              onSelectTarget={setReviewTarget}
+              onAddComment={addReviewComment}
+              onRemoveComment={removeReviewComment}
+            />
+          </div>
+        )}
+
         {tab === 'evidence' && (
           <div className="timeline">
             {events.filter(event => event.kind === 'evidence').length ? (
@@ -1389,18 +1505,39 @@ export function SessionDetail({
           </details>
         )}
 
-        {tab === 'conversation' && (
+        {(tab === 'conversation' || tab === 'changes') && (
           <div className="session-composer-wrap">
             <StatusStrip task={task} />
-            {task.state !== 'Canceled' && (
+            {(task.state !== 'Canceled' || tab === 'changes') && (
               <div className="session-composer">
+                {(tab === 'changes' || changesOpen) && (
+                  <div className="composer-target-bar">
+                    <span>
+                      {tab === 'changes'
+                        ? 'Enviando para: Revisão de alterações'
+                        : 'Enviando para: Conversa'}
+                    </span>
+                    {tab === 'changes' && reviewComments.length > 0 && (
+                      <span className="muted">
+                        {reviewComments.length}{' '}
+                        {reviewComments.length === 1 ? 'comentário' : 'comentários'}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <textarea
                   rows={2}
-                  aria-label="Enviar instrução para o agente"
+                  aria-label={
+                    tab === 'changes'
+                      ? 'Comentário de revisão de alterações'
+                      : 'Enviar instrução para o agente'
+                  }
                   placeholder={
-                    activeStates.includes(task.state)
-                      ? 'Agente em execução… envie para guiar o turno atual ou enfileire para depois.'
-                      : 'Envie uma nova instrução ou ajuste para continuar nesta sessão… (⌘↵ para enviar)'
+                    tab === 'changes'
+                      ? 'Adicione uma nota geral de revisão ou envie os comentários marcados… (⌘↵ para enviar)'
+                      : activeStates.includes(task.state)
+                        ? 'Agente em execução… envie para guiar o turno atual ou enfileire para depois.'
+                        : 'Envie uma nova instrução ou ajuste para continuar nesta sessão… (⌘↵ para enviar)'
                   }
                   disabled={sending}
                   value={draft}
@@ -1408,7 +1545,11 @@ export function SessionDetail({
                   onKeyDown={event => {
                     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                       event.preventDefault();
-                      void sendMessage();
+                      if (tab === 'changes') {
+                        void sendReviewComments();
+                      } else {
+                        void sendMessage();
+                      }
                     }
                   }}
                 />
@@ -1418,27 +1559,40 @@ export function SessionDetail({
                     {data.config.policy.strict_budget ? 'Orçamento estrito' : 'ACP consultivo'}
                   </span>
                   <div className="inline-actions">
-                    {task.state === 'Done' && (
-                      <Button icon={Plus} tone="quiet" onClick={() => followup(task)}>
-                        Nova tarefa
-                      </Button>
-                    )}
-                    {activeStates.includes(task.state) && (
+                    {tab === 'changes' ? (
                       <Button
-                        disabled={sending || !draft.trim()}
-                        onClick={() => void sendMessage('queue')}
+                        icon={Send}
+                        tone="accent"
+                        disabled={sending || (!reviewComments.length && !draft.trim())}
+                        onClick={() => void sendReviewComments()}
                       >
-                        Enfileirar
+                        {sending ? 'Enviando…' : 'Enviar comentários'}
                       </Button>
+                    ) : (
+                      <>
+                        {task.state === 'Done' && (
+                          <Button icon={Plus} tone="quiet" onClick={() => followup(task)}>
+                            Nova tarefa
+                          </Button>
+                        )}
+                        {activeStates.includes(task.state) && (
+                          <Button
+                            disabled={sending || !draft.trim()}
+                            onClick={() => void sendMessage('queue')}
+                          >
+                            Enfileirar
+                          </Button>
+                        )}
+                        <Button
+                          icon={Send}
+                          tone="accent"
+                          disabled={sending || !draft.trim()}
+                          onClick={() => void sendMessage()}
+                        >
+                          {sending ? 'Enviando…' : 'Enviar'}
+                        </Button>
+                      </>
                     )}
-                    <Button
-                      icon={Send}
-                      tone="accent"
-                      disabled={sending || !draft.trim()}
-                      onClick={() => void sendMessage()}
-                    >
-                      {sending ? 'Enviando…' : 'Enviar'}
-                    </Button>
                   </div>
                 </div>
               </div>

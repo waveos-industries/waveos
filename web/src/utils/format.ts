@@ -15,3 +15,31 @@ export function compactTokens(tokens: number): string {
   }
   return String(tokens);
 }
+
+export interface ReviewComment {
+  id: string;
+  path: string;
+  line?: number | null;
+  text: string;
+}
+
+export function formatReviewComments(
+  comments: readonly ReviewComment[],
+  extraText?: string,
+  target?: { path: string; line?: number | null } | null
+): string {
+  const blocks = comments.map(item => {
+    const loc = item.line ? `${item.path}:${item.line}` : item.path;
+    return `${loc}: ${item.text.trim()}`;
+  });
+  const trimmed = extraText?.trim();
+  if (trimmed) {
+    if (target) {
+      const loc = target.line ? `${target.path}:${target.line}` : target.path;
+      blocks.push(`${loc}: ${trimmed}`);
+    } else {
+      blocks.push(trimmed);
+    }
+  }
+  return blocks.join('\n\n');
+}
