@@ -513,3 +513,20 @@ export interface MeInput {
 export interface Me extends MeInput {
   joined_at: number;
 }
+export interface UsageWindow {
+  id: string;
+  label: string;
+  used_percent: number | null;
+  duration_secs: number | null;
+  resets_at: number | null;
+}
+export interface UsageSnapshot {
+  runtime: string;
+  source: string;
+  plan: string | null;
+  windows: UsageWindow[];
+  balance_usd: number | null;
+  spend_used_usd: number | null;
+  spend_limit_usd: number | null;
+  collected_at: number;
+}
