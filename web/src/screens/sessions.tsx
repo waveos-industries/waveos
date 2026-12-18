@@ -1513,7 +1513,7 @@ export function SessionDetail({
 
         {(tab === 'conversation' || tab === 'changes') && (
           <div className="session-composer-wrap">
-            <StatusStrip task={task} />
+            <StatusStrip task={task} events={detail.events} data={data} />
             {(task.state !== 'Canceled' || tab === 'changes') && (
               <div className="session-composer">
                 {(tab === 'changes' || changesOpen) && (
