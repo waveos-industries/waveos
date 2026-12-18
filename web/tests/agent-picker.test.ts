@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
   INSTRUCTIONS_LIMIT_BYTES,
+  buildPickerGroups,
   instructionsByteLength,
   readInstructionsFile,
   slugifyAgentName,
 } from '../src/components/agent-picker';
+import type { Model, RuntimePreset, Snapshot } from '../src/types';
 
 describe('slugifyAgentName', () => {
   test('converte nome com espaços e pontuação em slug', () => {
@@ -72,5 +74,78 @@ describe('readInstructionsFile', () => {
   test('rejeita conteúdo que não é UTF-8', async () => {
     const file = new File([new Uint8Array([0xff, 0xfe, 0xfd])], 'binario.md');
     await expect(readInstructionsFile(file)).rejects.toThrow('UTF-8');
+  });
+});
+
+const preset = (id: string, name = id, pi: RuntimePreset['pi'] = null) =>
+  ({
+    id,
+    name,
+    command: [],
+    pass_env: [],
+    auth_method: null,
+    login_hint: '',
+    model_flag: null,
+    pi,
+  }) as RuntimePreset;
+const acp = { transport: 'acp', name: '', runtime: '', command: ['x'] } as unknown as Model;
+const snapshot = {
+  config: { models: { fast: { ...acp, name: 'haiku' }, deep: { ...acp, runtime: 'claude' } } },
+  agents: [
+    { id: 'backend', name: 'Backend', model: { ...acp, name: 'opus' } },
+    { id: 'front', name: 'Frontend', model: { ...acp, runtime: 'codex' } },
+  ],
+} as unknown as Snapshot;
+const catalog = [
+  preset('xai', 'xAI', { provider: 'xai', default_model: 'grok-4', api_key_env: 'K' }),
+  preset('antigravity', 'Google Antigravity'),
+  preset('codex', 'Codex'),
+  preset('gemini', 'Gemini'),
+  preset('claude', 'Claude Code'),
+];
+
+describe('buildPickerGroups', () => {
+  test('fixa claude, codex e antigravity no topo sem duplicar e mantém a ordem da API no resto', () => {
+    const ids = buildPickerGroups(snapshot, catalog, '').presets.map(item => item.preset?.id);
+    expect(ids).toEqual(['claude', 'codex', 'antigravity', 'xai', 'gemini']);
+  });
+
+  test('ignora fixo ausente do catálogo sem inventar item', () => {
+    const ids = buildPickerGroups(snapshot, [preset('xai'), preset('codex')], '').presets.map(
+      item => item.preset?.id
+    );
+    expect(ids).toEqual(['codex', 'xai']);
+  });
+
+  test('mantém tiers antes e personalizados na ordem do snapshot', () => {
+    const groups = buildPickerGroups(snapshot, catalog, '');
+    expect(groups.direct.map(item => item.label)).toEqual(['Automático', 'Fast tier', 'Deep tier']);
+    expect(groups.agents.map(item => item.label)).toEqual(['Backend', 'Frontend']);
+  });
+
+  test('deriva a meta do modelo, do preset ou do padrão ACP', () => {
+    const groups = buildPickerGroups(snapshot, catalog, '');
+    expect(groups.direct.map(item => item.meta)).toEqual([
+      'Escolhe o tier',
+      'haiku',
+      'Claude Code',
+    ]);
+    expect(groups.agents.map(item => item.meta)).toEqual(['opus', 'Codex']);
+    expect(groups.presets.map(item => item.meta)).toEqual([
+      'CLI · ACP',
+      'CLI · ACP',
+      'CLI · ACP',
+      'grok-4',
+      'CLI · ACP',
+    ]);
+  });
+
+  test('busca sem diferenciar caixa nem acento, nos três grupos', () => {
+    const groups = buildPickerGroups(snapshot, catalog, 'AUTOMATICO');
+    expect(groups.direct.map(item => item.label)).toEqual(['Automático']);
+    expect(groups.presets).toEqual([]);
+    const byMeta = buildPickerGroups(snapshot, catalog, 'codex');
+    expect(byMeta.presets.map(item => item.preset?.id)).toEqual(['codex']);
+    expect(byMeta.agents.map(item => item.label)).toEqual(['Frontend']);
   });
 });
