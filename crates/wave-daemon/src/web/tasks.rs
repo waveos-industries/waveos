@@ -323,7 +323,11 @@ pub(super) async fn approve(
         input.extra_tokens,
     )
     .await?;
-    Ok(Json(json!({"ok":true})))
+    let start_error = match spawn(&app, &id).await {
+        Ok(()) => None,
+        Err(error) => Some(app.describe(&error).await),
+    };
+    Ok(Json(json!({"ok":true,"start_error":start_error})))
 }
 
 pub(super) async fn cancel(

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitCompareArrows,
+  MessageSquare,
   Save,
   Search,
   Terminal as TerminalIcon,
@@ -36,6 +38,7 @@ import {
 import { highlightLine } from '../utils/highlight';
 import { Shell } from '../components/shell';
 import { activeStates } from '../utils/model';
+import type { DiffLineSide, ReviewComment } from '../utils/format';
 import type { Snapshot, Task } from '../types';
 
 interface TreeNode {
@@ -606,39 +609,447 @@ export function WorkspaceFilesPanel({
   );
 }
 
-export function Diff({ task, enabled = true }: { task?: Task; enabled?: boolean }) {
+export interface DiffFileSection {
+  path: string;
+  folder: string;
+  name: string;
+  additions: number;
+  deletions: number;
+  lines: ParsedDiffLine[];
+}
+
+export function parseDiffFiles(diff: string): DiffFileSection[] {
+  const parsed = parseUnifiedDiff(diff);
+  const files: DiffFileSection[] = [];
+  let current: DiffFileSection | null = null;
+
+  for (const row of parsed) {
+    if (row.kind === 'file') {
+      const match = row.text.match(/^a\/(.+?)\s+b\/(.+)$/);
+      const path = match ? match[2] : row.text.trim();
+      const slash = path.lastIndexOf('/');
+      const folder = slash >= 0 ? path.slice(0, slash) : '';
+      const name = slash >= 0 ? path.slice(slash + 1) : path;
+      current = { path, folder, name, additions: 0, deletions: 0, lines: [] };
+      files.push(current);
+      continue;
+    }
+    if (!current) {
+      current = {
+        path: 'alterações',
+        folder: '',
+        name: 'alterações',
+        additions: 0,
+        deletions: 0,
+        lines: [],
+      };
+      files.push(current);
+    }
+    if (row.kind === 'added') current.additions += 1;
+    if (row.kind === 'removed') current.deletions += 1;
+    current.lines.push(row);
+  }
+
+  return files;
+}
+
+type DiffDisplayBlock =
+  | { kind: 'line'; row: ParsedDiffLine; index: number }
+  | { kind: 'collapsed'; key: string; rows: { row: ParsedDiffLine; index: number }[] };
+
+function collapseContextLines(lines: ParsedDiffLine[]): DiffDisplayBlock[] {
+  const blocks: DiffDisplayBlock[] = [];
+  let run: { row: ParsedDiffLine; index: number }[] = [];
+
+  const flush = () => {
+    if (run.length > 6) {
+      blocks.push({ kind: 'line', ...run[0] });
+      blocks.push({ kind: 'line', ...run[1] });
+      blocks.push({
+        kind: 'collapsed',
+        key: `ctx-${run[2].index}`,
+        rows: run.slice(2, -2),
+      });
+      blocks.push({ kind: 'line', ...run[run.length - 2] });
+      blocks.push({ kind: 'line', ...run[run.length - 1] });
+    } else {
+      for (const item of run) blocks.push({ kind: 'line', ...item });
+    }
+    run = [];
+  };
+
+  for (let index = 0; index < lines.length; index++) {
+    const row = lines[index];
+    if (row.kind === 'context') {
+      run.push({ row, index });
+    } else {
+      flush();
+      blocks.push({ kind: 'line', row, index });
+    }
+  }
+  flush();
+  return blocks;
+}
+
+export interface DiffReviewTarget {
+  path: string;
+  line?: number | null;
+  side?: DiffLineSide;
+}
+
+export function Diff({
+  task,
+  enabled = true,
+  mode = 'full',
+  activeFile,
+  viewed,
+  onToggleViewed,
+  comments,
+  selectedTarget,
+  onSelectTarget,
+  onAddComment,
+  onRemoveComment,
+  onSelectFile,
+}: {
+  task?: Task;
+  enabled?: boolean;
+  mode?: 'full' | 'summary';
+  activeFile?: string | null;
+  viewed?: Record<string, boolean>;
+  onToggleViewed?: (path: string) => void;
+  comments?: readonly ReviewComment[];
+  selectedTarget?: DiffReviewTarget | null;
+  onSelectTarget?: (target: DiffReviewTarget | null) => void;
+  onAddComment?: (target: DiffReviewTarget, text: string) => void;
+  onRemoveComment?: (id: string) => void;
+  onSelectFile?: (path: string) => void;
+}) {
   const { data, error } = useResource<{ diff: string; truncated: boolean; exit_code: number }>(
     `diff${task ? `?task=${encodeURIComponent(task.id)}` : ''}`,
     2500,
     enabled
   );
+  const [expandedContext, setExpandedContext] = useState<Record<string, boolean>>({});
+  const [commentDraft, setCommentDraft] = useState('');
+  const fileCardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const diffText = data?.diff;
-  const parsed = useMemo(() => (diffText ? parseUnifiedDiff(diffText) : []), [diffText]);
+  const files = useMemo(() => (diffText ? parseDiffFiles(diffText) : []), [diffText]);
+  const totalAdditions = files.reduce((sum, file) => sum + file.additions, 0);
+  const totalDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
+
+  useEffect(() => {
+    if (mode !== 'full' || !activeFile) return;
+    fileCardRefs.current.get(activeFile)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [mode, activeFile, files.length]);
+
+  const groupedFolders = useMemo(() => {
+    const map = new Map<string, DiffFileSection[]>();
+    for (const file of files) {
+      const list = map.get(file.folder) ?? [];
+      list.push(file);
+      map.set(file.folder, list);
+    }
+    return Array.from(map.entries());
+  }, [files]);
+
+  function commentCountFor(path: string): number {
+    return comments ? comments.filter(item => item.path === path).length : 0;
+  }
+
+  function submitInlineComment(target: DiffReviewTarget) {
+    const trimmed = commentDraft.trim();
+    if (!trimmed || !onAddComment) return;
+    onAddComment(target, trimmed);
+    setCommentDraft('');
+    onSelectTarget?.(null);
+  }
+
+  const headerText =
+    files.length === 1 ? '1 arquivo alterado' : `${files.length} arquivos alterados`;
 
   return (
     <>
       <div className="file-toolbar">
         <GitCompareArrows size={15} />
-        <span>Alterações em relação a HEAD</span>
+        <span>{files.length > 0 ? headerText : 'Alterações em relação a HEAD'}</span>
+        {files.length > 0 && (
+          <span className="diff-totals mono">
+            <span className="diff-stat-add">+{totalAdditions}</span>
+            <span className="diff-stat-del">−{totalDeletions}</span>
+          </span>
+        )}
       </div>
       <ErrorBox message={error} />
       {!data ? (
         !error && <Loading />
       ) : data.exit_code !== 0 ? (
         <pre className="code-view">{data.diff}</pre>
-      ) : data.diff ? (
-        <div className="diff-table" role="region" aria-label="Diff do workspace">
-          {parsed.map((row, index) => (
-            <div key={index} className={`diff-row diff-${row.kind}`}>
-              <span className="diff-gutter">{row.oldLine ?? ''}</span>
-              <span className="diff-gutter">{row.newLine ?? ''}</span>
-              <span className="diff-text">{row.text || ' '}</span>
-            </div>
-          ))}
-        </div>
+      ) : data.diff && files.length > 0 ? (
+        mode === 'summary' ? (
+          <div className="diff-summary-list" role="region" aria-label="Arquivos alterados">
+            {groupedFolders.map(([folder, folderFiles]) => (
+              <div className="diff-folder-group" key={folder || '.'}>
+                <p className="diff-folder-label mono">{folder || '.'}</p>
+                {folderFiles.map(file => {
+                  const count = commentCountFor(file.path);
+                  const isViewed = Boolean(viewed?.[file.path]);
+                  return (
+                    <button
+                      type="button"
+                      key={file.path}
+                      className={`diff-file-row ${activeFile === file.path ? 'active' : ''} ${isViewed ? 'viewed' : ''}`}
+                      onClick={() => onSelectFile?.(file.path)}
+                    >
+                      <span className="diff-file-name mono">{file.name}</span>
+                      {count > 0 && (
+                        <span className="diff-comment-count" title={`${count} comentário(s)`}>
+                          <MessageSquare size={11} />
+                          {count}
+                        </span>
+                      )}
+                      {isViewed && <Check size={13} className="diff-viewed-icon" />}
+                      <span className="diff-file-stats mono">
+                        <span className="diff-stat-add">+{file.additions}</span>
+                        <span className="diff-stat-del">−{file.deletions}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="diff-files-view" role="region" aria-label="Diff do workspace">
+            {files.map(file => {
+              const isViewed = Boolean(viewed?.[file.path]);
+              const fileComments = comments?.filter(item => item.path === file.path) ?? [];
+              const blocks = collapseContextLines(file.lines);
+              const isFileTarget =
+                selectedTarget?.path === file.path && selectedTarget.line == null;
+
+              return (
+                <section
+                  key={file.path}
+                  ref={node => {
+                    if (node) {
+                      fileCardRefs.current.set(file.path, node);
+                    } else {
+                      fileCardRefs.current.delete(file.path);
+                    }
+                  }}
+                  className={`diff-file-card ${activeFile === file.path ? 'active' : ''} ${isViewed ? 'viewed' : ''}`}
+                >
+                  <header className="diff-file-card-head">
+                    <span className="diff-file-card-path mono">{file.path}</span>
+                    <span className="diff-file-stats mono">
+                      <span className="diff-stat-add">+{file.additions}</span>
+                      <span className="diff-stat-del">−{file.deletions}</span>
+                    </span>
+                    {onSelectTarget && (
+                      <button
+                        type="button"
+                        className="diff-comment-trigger"
+                        onClick={() => {
+                          setCommentDraft('');
+                          onSelectTarget(isFileTarget ? null : { path: file.path, line: null });
+                        }}
+                      >
+                        <MessageSquare size={12} />
+                        <span>Comentar</span>
+                      </button>
+                    )}
+                    {onToggleViewed && (
+                      <label className="diff-viewed-check">
+                        <input
+                          type="checkbox"
+                          checked={isViewed}
+                          onChange={() => onToggleViewed(file.path)}
+                        />
+                        <span>Visualizado</span>
+                      </label>
+                    )}
+                  </header>
+
+                  {isFileTarget && onAddComment && (
+                    <div className="diff-inline-composer">
+                      <textarea
+                        rows={2}
+                        autoFocus
+                        aria-label={`Comentário em ${file.path}`}
+                        placeholder={`Comentário para ${file.path}…`}
+                        value={commentDraft}
+                        onChange={event => setCommentDraft(event.target.value)}
+                      />
+                      <div className="inline-actions">
+                        <Button
+                          tone="primary"
+                          disabled={!commentDraft.trim()}
+                          onClick={() => submitInlineComment({ path: file.path, line: null })}
+                        >
+                          Adicionar comentário
+                        </Button>
+                        <Button tone="quiet" onClick={() => onSelectTarget?.(null)}>
+                          Cancelar
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {fileComments
+                    .filter(item => item.line == null)
+                    .map(item => (
+                      <div className="diff-comment-note" key={item.id}>
+                        <span className="mono">{item.path}</span>
+                        <p>{item.text}</p>
+                        {onRemoveComment && (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label="Remover comentário"
+                            onClick={() => onRemoveComment(item.id)}
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+
+                  {!isViewed && (
+                    <div className="diff-table">
+                      {blocks.map(block => {
+                        if (block.kind === 'collapsed') {
+                          const expandKey = `${file.path}:${block.key}`;
+                          if (!expandedContext[expandKey]) {
+                            return (
+                              <button
+                                type="button"
+                                key={expandKey}
+                                className="diff-expand-row"
+                                onClick={() =>
+                                  setExpandedContext(previous => ({
+                                    ...previous,
+                                    [expandKey]: true,
+                                  }))
+                                }
+                              >
+                                {block.rows.length} linhas sem alteração
+                              </button>
+                            );
+                          }
+                          return block.rows.map(({ row, index }) => (
+                            <div key={index} className={`diff-row diff-${row.kind}`}>
+                              <span className="diff-gutter">{row.oldLine ?? ''}</span>
+                              <span className="diff-gutter">{row.newLine ?? ''}</span>
+                              <span className="diff-text">{row.text || ' '}</span>
+                            </div>
+                          ));
+                        }
+
+                        const { row, index } = block;
+                        const lineSide: DiffLineSide = row.kind === 'removed' ? 'old' : 'new';
+                        const lineNo =
+                          lineSide === 'old' ? row.oldLine : (row.newLine ?? row.oldLine);
+                        const canComment =
+                          Boolean(onSelectTarget) &&
+                          lineNo !== null &&
+                          (row.kind === 'added' ||
+                            row.kind === 'removed' ||
+                            row.kind === 'context');
+                        const isLineTarget =
+                          canComment &&
+                          selectedTarget?.path === file.path &&
+                          selectedTarget.line === lineNo &&
+                          selectedTarget.side === lineSide;
+                        const lineComments =
+                          lineNo !== null
+                            ? fileComments.filter(
+                                item => item.line === lineNo && (item.side ?? 'new') === lineSide
+                              )
+                            : [];
+
+                        return (
+                          <div key={index}>
+                            <div
+                              className={`diff-row diff-${row.kind} ${canComment ? 'commentable' : ''} ${isLineTarget ? 'selected-target' : ''}`}
+                              onClick={
+                                canComment
+                                  ? () => {
+                                      setCommentDraft('');
+                                      onSelectTarget?.(
+                                        isLineTarget
+                                          ? null
+                                          : { path: file.path, line: lineNo, side: lineSide }
+                                      );
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <span className="diff-gutter">{row.oldLine ?? ''}</span>
+                              <span className="diff-gutter">{row.newLine ?? ''}</span>
+                              <span className="diff-text">{row.text || ' '}</span>
+                            </div>
+                            {isLineTarget && onAddComment && (
+                              <div className="diff-inline-composer">
+                                <textarea
+                                  rows={2}
+                                  autoFocus
+                                  aria-label={`Comentário em ${file.path}:${lineNo}${lineSide === 'old' ? ' (antiga)' : ''}`}
+                                  placeholder={`Comentário na linha ${lineNo}${lineSide === 'old' ? ' (antiga)' : ''} de ${file.path}…`}
+                                  value={commentDraft}
+                                  onChange={event => setCommentDraft(event.target.value)}
+                                />
+                                <div className="inline-actions">
+                                  <Button
+                                    tone="primary"
+                                    disabled={!commentDraft.trim()}
+                                    onClick={() =>
+                                      submitInlineComment({
+                                        path: file.path,
+                                        line: lineNo,
+                                        side: lineSide,
+                                      })
+                                    }
+                                  >
+                                    Adicionar comentário
+                                  </Button>
+                                  <Button tone="quiet" onClick={() => onSelectTarget?.(null)}>
+                                    Cancelar
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                            {lineComments.map(item => (
+                              <div className="diff-comment-note" key={item.id}>
+                                <span className="mono">
+                                  {item.path}:{item.line}
+                                  {item.side === 'old' ? ' (antiga)' : ''}
+                                </span>
+                                <p>{item.text}</p>
+                                {onRemoveComment && (
+                                  <button
+                                    type="button"
+                                    className="icon-button"
+                                    aria-label="Remover comentário"
+                                    onClick={() => onRemoveComment(item.id)}
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )
       ) : (
-        <Empty icon={GitCompareArrows} title="Nenhuma alteração rastreada">
-          Arquivos novos ainda não rastreados podem ser inspecionados no explorador.
+        <Empty icon={GitCompareArrows} title="Nenhuma alteração ainda">
+          As alterações aparecerão aqui.
         </Empty>
       )}
       {data?.truncated && <p className="error-box">O diff excede o limite de exibição.</p>}
